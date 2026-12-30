@@ -1,1 +1,38 @@
-"""Date parsing helpers using the business timezone."""\nfrom datetime import date, datetime\nfrom zoneinfo import ZoneInfo\n\nBUSINESS_TZ = ZoneInfo("Asia/Jakarta")\n\n\ndef today_local() -> date:\n    return datetime.now(BUSINESS_TZ).date()\n\n\ndef parse_date(value, field_name: str = "tanggal") -> date:\n    if isinstance(value, datetime):\n        return value.date()\n    if isinstance(value, date):\n        return value\n    if not isinstance(value, str) or not value.strip():\n        raise ValueError(f"{field_name.capitalize()} wajib diisi.")\n    try:\n        return date.fromisoformat(value.strip())\n    except ValueError:\n        raise ValueError(f"Format {field_name} harus YYYY-MM-DD.")\n
+
+"""Date parsing helpers using the business timezone."""
+
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+
+BUSINESS_TZ = ZoneInfo("Asia/Jakarta")
+
+
+def today_local() -> date:
+    """Return the current date in the business timezone."""
+    return datetime.now(BUSINESS_TZ).date()
+
+
+def parse_date(
+    value,
+    field_name: str = "tanggal",
+) -> date:
+    """Parse and validate a date value."""
+
+    if isinstance(value, datetime):
+        return value.date()
+
+    if isinstance(value, date):
+        return value
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"{field_name.capitalize()} wajib diisi."
+        )
+
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        raise ValueError(
+            f"Format {field_name} harus YYYY-MM-DD."
+        )
