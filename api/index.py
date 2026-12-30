@@ -1,32 +1,34 @@
 
 import os
+import uuid
 import hmac
-import secrets
-from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from functools import wraps
-from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
-from flask import Flask, jsonify, request, session
+from psycopg.errors import UniqueViolation, ForeignKeyViolation
+from flask import Flask, request, jsonify, session
 from werkzeug.security import check_password_hash
 
 
 # ============================================================
 # SAPTA PPOB - BACKEND API
-# Flask + PostgreSQL Neon + Vercel
+# Database: Neon PostgreSQL
+# Hosting: Vercel Python Function
 # ============================================================
 
 APP_NAME = "SAPTA PPOB"
-APP_VERSION = "1.0.0"
+JAKARTA = ZoneInfo("Asia/Jakarta")
 
-DATABASE_URL = os.getenv("DATABASE_URL", "")
-SESSION_SECRET = os.getenv("SESSION_SECRET", "")
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "")
-ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").strip()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
+IS_VERCEL = bool(os.getenv("VERCEL"))
 
 app = Flask(
     __name__,
@@ -34,67 +36,98 @@ app = Flask(
     template_folder="../templates"
 )
 
-app.secret_key = SESSION_SECRET or secrets.token_hex(32)
+if not SESSION_SECRET:
+    if IS_VERCEL:
+        raise RuntimeError("SESSION_SECRET belum dikonfigurasi.")
+    SESSION_SECRET = "development-only-change-this-secret"
 
+app.secret_key = SESSION_SECRET
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SECURE=COOKIE_SECURE,
+    SESSION_COOKIE_SECURE=IS_VERCEL,
     SESSION_COOKIE_SAMESITE="Lax",
-    PERMANENT_SESSION_LIFETIME=3600 * 8,
-    MAX_CONTENT_LENGTH=1024 * 1024
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=2 * 1024 * 1024
 )
 
 
 # ============================================================
-# RESPONSE AND SERIALIZATION
+# RESPONSE DAN UTILITAS
 # ============================================================
-
-def json_safe(value):
-    """Convert PostgreSQL values into JSON-compatible values."""
-
-    if isinstance(value, Decimal):
-        return float(value)
-
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-
-    if isinstance(value, (UUID,)):
-        return str(value)
-
-    if isinstance(value, dict):
-        return {key: json_safe(item) for key, item in value.items()}
-
-    if isinstance(value, (list, tuple)):
-        return [json_safe(item) for item in value]
-
-    return value
-
 
 def success(data=None, message="Berhasil", status=200):
     return jsonify({
         "success": True,
         "message": message,
-        "data": json_safe(data)
+        "data": data
     }), status
 
 
-def error(message="Terjadi kesalahan", status=400):
+def failure(message="Terjadi kesalahan", status=400):
     return jsonify({
         "success": False,
-        "message": message,
-        "data": None
+        "message": message
     }), status
 
 
-def get_json():
-    if not request.is_json:
-        return None
-    return request.get_json(silent=True)
+def json_safe(value):
+    if isinstance(value, Decimal):
+        return str(value)
+
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+
+    if isinstance(value, uuid.UUID):
+        return str(value)
+
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+
+    return value
 
 
-# ============================================================
-# DATABASE
-# ============================================================
+def parse_amount(value, allow_zero=False):
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Nominal tidak valid.")
+
+    if not amount.is_finite():
+        raise ValueError("Nominal tidak valid.")
+
+    if amount < 0 or (amount == 0 and not allow_zero):
+        raise ValueError("Nominal harus lebih besar dari nol.")
+
+    if amount.as_tuple().exponent < -2:
+        raise ValueError("Nominal maksimal memiliki dua angka desimal.")
+
+    return amount.quantize(Decimal("0.01"))
+
+
+def parse_date(value):
+    if not value:
+        return datetime.now(JAKARTA).date()
+
+    try:
+        return date.fromisoformat(str(value))
+    except (ValueError, TypeError):
+        raise ValueError("Format tanggal harus YYYY-MM-DD.")
+
+
+def required_text(value, field, max_length=500):
+    result = str(value or "").strip()
+
+    if not result:
+        raise ValueError(f"{field} wajib diisi.")
+
+    if len(result) > max_length:
+        raise ValueError(f"{field} terlalu panjang.")
+
+    return result
+
 
 def get_db():
     if not DATABASE_URL:
@@ -103,131 +136,157 @@ def get_db():
     return psycopg.connect(
         DATABASE_URL,
         row_factory=dict_row,
-        connect_timeout=10
+        connect_timeout=10,
+        sslmode="require"
     )
 
 
 def fetch_one(query, params=()):
     with get_db() as conn:
-        return conn.execute(query, params).fetchone()
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            return cur.fetchone()
 
 
 def fetch_all(query, params=()):
     with get_db() as conn:
-        return conn.execute(query, params).fetchall()
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+            return cur.fetchall()
 
 
 def execute(query, params=()):
     with get_db() as conn:
-        conn.execute(query, params)
+        with conn.cursor() as cur:
+            cur.execute(query, params)
+
+
+def get_json():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        raise ValueError("Data JSON tidak valid.")
+
+    return data
 
 
 # ============================================================
-# AUTHENTICATION
+# AUTENTIKASI
 # ============================================================
 
 def password_matches(stored_password, supplied_password):
-    """
-    Supports a Werkzeug password hash.
-    Plain-text environment password is also supported for initial setup.
-    """
-
-    if not stored_password:
+    if not stored_password or not supplied_password:
         return False
 
-    try:
-        if stored_password.startswith(("scrypt:", "pbkdf2:")):
-            return check_password_hash(stored_password, supplied_password)
-    except Exception:
-        return False
+    if stored_password.startswith(("scrypt:", "pbkdf2:")):
+        try:
+            return check_password_hash(
+                stored_password,
+                supplied_password
+            )
+        except Exception:
+            return False
 
-    return hmac.compare_digest(stored_password, supplied_password)
+    return hmac.compare_digest(
+        str(stored_password),
+        str(supplied_password)
+    )
 
 
 def login_required(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
         if not session.get("authenticated"):
-            return error("Silakan login terlebih dahulu.", 401)
+            return failure("Silakan login terlebih dahulu.", 401)
+
         return func(*args, **kwargs)
 
     return wrapper
 
 
 def csrf_required(func):
-    """
-    Require a CSRF token for authenticated state-changing requests.
-    The token is created at login and returned to the frontend.
-    """
-
     @wraps(func)
     def wrapper(*args, **kwargs):
-        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            expected = session.get("csrf_token", "")
-            supplied = request.headers.get("X-CSRF-Token", "")
+        if not session.get("authenticated"):
+            return failure("Sesi login tidak ditemukan.", 401)
 
-            if not expected or not supplied:
-                return error("Token keamanan tidak ditemukan.", 403)
+        supplied = request.headers.get("X-CSRF-Token", "")
+        expected = session.get("csrf_token", "")
 
-            if not hmac.compare_digest(expected, supplied):
-                return error("Token keamanan tidak valid.", 403)
+        if not supplied or not expected:
+            return failure("Token keamanan tidak ditemukan.", 403)
+
+        if not hmac.compare_digest(supplied, expected):
+            return failure("Token keamanan tidak valid.", 403)
 
         return func(*args, **kwargs)
 
     return wrapper
 
 
-# ============================================================
-# VALIDATION
-# ============================================================
-
-def parse_amount(value):
+@app.post("/api/login")
+def login():
     try:
-        amount = Decimal(str(value))
-    except Exception:
-        raise ValueError("Nominal tidak valid.")
+        data = get_json()
+        username = str(data.get("username", "")).strip()
+        password = str(data.get("password", ""))
 
-    if not amount.is_finite() or amount <= 0:
-        raise ValueError("Nominal harus lebih besar dari nol.")
+        if not ADMIN_USERNAME or not ADMIN_PASSWORD:
+            return failure(
+                "Konfigurasi administrator belum lengkap.",
+                500
+            )
 
-    if amount > Decimal("999999999999999999"):
-        raise ValueError("Nominal terlalu besar.")
+        valid_username = hmac.compare_digest(
+            username,
+            ADMIN_USERNAME
+        )
 
-    return amount.quantize(Decimal("0.01"))
+        valid_password = password_matches(
+            ADMIN_PASSWORD,
+            password
+        )
+
+        if not valid_username or not valid_password:
+            return failure("Username atau password salah.", 401)
+
+        session.clear()
+        session.permanent = True
+        session["authenticated"] = True
+        session["username"] = username
+        session["csrf_token"] = str(uuid.uuid4())
+
+        return success({
+            "username": username,
+            "csrf_token": session["csrf_token"]
+        }, "Login berhasil.")
+
+    except ValueError as exc:
+        return failure(str(exc))
 
 
-def parse_date(value):
-    try:
-        return date.fromisoformat(str(value))
-    except Exception:
-        raise ValueError("Format tanggal harus YYYY-MM-DD.")
+@app.post("/api/logout")
+@login_required
+def logout():
+    session.clear()
+    return success(message="Logout berhasil.")
 
 
-def required_text(value, field, max_length=500):
-    text = str(value or "").strip()
+@app.get("/api/session")
+def get_session():
+    if not session.get("authenticated"):
+        return success({"authenticated": False})
 
-    if not text:
-        raise ValueError(f"{field} wajib diisi.")
-
-    if len(text) > max_length:
-        raise ValueError(f"{field} maksimal {max_length} karakter.")
-
-    return text
-
-
-# ============================================================
-# GENERAL
-# ============================================================
-
-@app.get("/")
-def home():
-    return jsonify({
-        "app": APP_NAME,
-        "version": APP_VERSION,
-        "status": "running",
-        "message": "SAPTA PPOB API aktif."
+    return success({
+        "authenticated": True,
+        "username": session.get("username"),
+        "csrf_token": session.get("csrf_token")
     })
 
+
+# ============================================================
+# HEALTH CHECK
+# ============================================================
 
 @app.get("/api/health")
 def health():
@@ -236,75 +295,17 @@ def health():
 
         return success({
             "application": APP_NAME,
-            "version": APP_VERSION,
             "database": "connected",
             "server_time": row["server_time"]
-        }, "API dan database terhubung.")
+        })
 
     except Exception:
-        app.logger.exception("Health check gagal.")
-        return error("Database belum dapat dihubungi.", 503)
+        app.logger.exception("Health check database gagal.")
+        return failure("Database tidak dapat dihubungi.", 503)
 
 
 # ============================================================
-# AUTH ROUTES
-# ============================================================
-
-@app.post("/api/login")
-def login():
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data login tidak valid.")
-
-    username = str(data.get("username", "")).strip()
-    password = str(data.get("password", ""))
-
-    if not ADMIN_USERNAME or not ADMIN_PASSWORD:
-        return error(
-            "ADMIN_USERNAME dan ADMIN_PASSWORD belum dikonfigurasi.",
-            503
-        )
-
-    if not hmac.compare_digest(username, ADMIN_USERNAME):
-        return error("Username atau password salah.", 401)
-
-    if not password_matches(ADMIN_PASSWORD, password):
-        return error("Username atau password salah.", 401)
-
-    session.clear()
-    session.permanent = True
-    session["authenticated"] = True
-    session["username"] = username
-    session["csrf_token"] = secrets.token_urlsafe(32)
-
-    return success({
-        "username": username,
-        "csrf_token": session["csrf_token"]
-    }, "Login berhasil.")
-
-
-@app.post("/api/logout")
-@login_required
-@csrf_required
-def logout():
-    session.clear()
-    return success(message="Logout berhasil.")
-
-
-@app.get("/api/session")
-def session_status():
-    authenticated = bool(session.get("authenticated"))
-
-    return success({
-        "authenticated": authenticated,
-        "username": session.get("username") if authenticated else None,
-        "csrf_token": session.get("csrf_token") if authenticated else None
-    })
-
-
-# ============================================================
-# CATEGORIES
+# KATEGORI
 # ============================================================
 
 @app.get("/api/categories")
@@ -324,56 +325,67 @@ def categories():
         ORDER BY transaction_type, sort_order, name
     """)
 
-    return success(rows)
+    return success(json_safe(rows))
 
 
 @app.post("/api/categories")
 @login_required
 @csrf_required
 def create_category():
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data kategori tidak valid.")
-
     try:
+        data = get_json()
+
         name = required_text(data.get("name"), "Nama kategori", 100)
-        transaction_type = str(data.get("transaction_type", "")).lower()
+        transaction_type = data.get("transaction_type")
 
         if transaction_type not in ("income", "expense"):
-            raise ValueError("Jenis kategori harus income atau expense.")
+            return failure("Jenis kategori tidak valid.")
 
-        description = str(data.get("description", "")).strip()
+        description = str(data.get("description") or "").strip()
 
-        with get_db() as conn:
-            row = conn.execute("""
-                INSERT INTO categories (
-                    name,
-                    transaction_type,
-                    description,
-                    is_system,
-                    is_active,
-                    sort_order
-                )
-                VALUES (%s, %s, %s, FALSE, TRUE, 100)
-                RETURNING *
-            """, (name, transaction_type, description)).fetchone()
+        row = fetch_one("""
+            INSERT INTO categories (
+                name,
+                transaction_type,
+                description,
+                is_system,
+                is_active,
+                sort_order
+            )
+            VALUES (%s, %s, %s, FALSE, TRUE, 999)
+            RETURNING *
+        """, (name, transaction_type, description))
 
-        return success(row, "Kategori berhasil ditambahkan.", 201)
+        return success(json_safe(row), "Kategori berhasil dibuat.", 201)
 
     except ValueError as exc:
-        return error(str(exc))
-
-    except psycopg.errors.UniqueViolation:
-        return error("Kategori tersebut sudah tersedia.", 409)
-
+        return failure(str(exc))
+    except UniqueViolation:
+        return failure("Nama kategori tersebut sudah digunakan.")
     except Exception:
         app.logger.exception("Gagal membuat kategori.")
-        return error("Gagal menyimpan kategori.", 500)
+        return failure("Gagal menyimpan kategori.", 500)
 
 
 # ============================================================
-# TRANSACTIONS
+# SUMBER DANA
+# ============================================================
+
+@app.get("/api/fund-sources")
+@login_required
+def fund_sources():
+    # Schema V1 tidak memiliki kolom is_active pada fund_sources.
+    rows = fetch_all("""
+        SELECT id, name, source_type
+        FROM fund_sources
+        ORDER BY name
+    """)
+
+    return success(json_safe(rows))
+
+
+# ============================================================
+# TRANSAKSI KAS PPOB
 # ============================================================
 
 @app.get("/api/transactions")
@@ -382,79 +394,71 @@ def transactions():
     start_date = request.args.get("start_date")
     end_date = request.args.get("end_date")
     transaction_type = request.args.get("type")
-    limit = request.args.get("limit", "100")
+    limit = min(max(int(request.args.get("limit", 500)), 1), 2000)
 
-    try:
-        limit = max(1, min(int(limit), 500))
+    conditions = []
+    params = []
 
-        conditions = ["1=1"]
-        params = []
+    if start_date:
+        conditions.append("t.transaction_date >= %s")
+        params.append(parse_date(start_date))
 
-        if start_date:
-            conditions.append("t.transaction_date >= %s")
-            params.append(parse_date(start_date))
+    if end_date:
+        conditions.append("t.transaction_date <= %s")
+        params.append(parse_date(end_date))
 
-        if end_date:
-            conditions.append("t.transaction_date <= %s")
-            params.append(parse_date(end_date))
+    if transaction_type:
+        if transaction_type not in ("income", "expense"):
+            return failure("Jenis transaksi tidak valid.")
 
-        if transaction_type:
-            if transaction_type not in ("income", "expense"):
-                raise ValueError("Jenis transaksi tidak valid.")
+        conditions.append("t.transaction_type = %s")
+        params.append(transaction_type)
 
-            conditions.append("t.transaction_type = %s")
-            params.append(transaction_type)
+    where_clause = (
+        "WHERE " + " AND ".join(conditions)
+        if conditions else ""
+    )
 
-        params.append(limit)
+    params.append(limit)
 
-        query = f"""
-            SELECT
-                t.id,
-                t.transaction_date,
-                t.transaction_type,
-                t.category_id,
-                c.name AS category_name,
-                t.description,
-                t.amount,
-                t.reference_number,
-                t.fund_advance_id,
-                t.notes,
-                t.created_at
-            FROM transactions t
-            LEFT JOIN categories c ON c.id = t.category_id
-            WHERE {" AND ".join(conditions)}
-            ORDER BY t.transaction_date DESC, t.created_at DESC
-            LIMIT %s
-        """
+    rows = fetch_all(f"""
+        SELECT
+            t.id,
+            t.transaction_date,
+            t.transaction_type,
+            t.category_id,
+            c.name AS category_name,
+            t.description,
+            t.amount,
+            t.reference_number,
+            t.fund_advance_id,
+            t.notes,
+            t.created_at
+        FROM transactions t
+        LEFT JOIN categories c ON c.id = t.category_id
+        {where_clause}
+        ORDER BY t.transaction_date DESC, t.created_at DESC
+        LIMIT %s
+    """, tuple(params))
 
-        rows = fetch_all(query, tuple(params))
-        return success(rows)
-
-    except ValueError as exc:
-        return error(str(exc))
-
-    except Exception:
-        app.logger.exception("Gagal mengambil transaksi.")
-        return error("Gagal mengambil data transaksi.", 500)
+    return success(json_safe(rows))
 
 
 @app.post("/api/transactions")
 @login_required
 @csrf_required
 def create_transaction():
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data transaksi tidak valid.")
-
     try:
-        transaction_date = parse_date(data.get("transaction_date"))
-        transaction_type = str(data.get("transaction_type", "")).lower()
+        data = get_json()
+
+        transaction_type = data.get("transaction_type")
 
         if transaction_type not in ("income", "expense"):
-            raise ValueError("Jenis transaksi harus income atau expense.")
+            return failure("Jenis transaksi tidak valid.")
 
         amount = parse_amount(data.get("amount"))
+        transaction_date = parse_date(data.get("transaction_date"))
+
         description = required_text(
             data.get("description"),
             "Keterangan",
@@ -464,111 +468,111 @@ def create_transaction():
         category_id = required_text(
             data.get("category_id"),
             "Kategori",
-            50
+            100
         )
 
-        reference_number = str(data.get("reference_number", "")).strip()
-        notes = str(data.get("notes", "")).strip()
+        category = fetch_one("""
+            SELECT id, name, transaction_type
+            FROM categories
+            WHERE id = %s AND is_active = TRUE
+        """, (category_id,))
 
-        # Ordinary transactions cannot be linked to an advance.
-        # Advance repayments must use the dedicated endpoint.
-        if data.get("fund_advance_id"):
-            raise ValueError(
-                "Gunakan endpoint pengembalian talangan untuk transaksi talangan."
+        if not category:
+            return failure("Kategori tidak ditemukan.")
+
+        if category["transaction_type"] != transaction_type:
+            return failure(
+                "Jenis transaksi tidak sesuai dengan kategori."
             )
 
-        with get_db() as conn:
-            category = conn.execute("""
-                SELECT id, transaction_type
-                FROM categories
-                WHERE id = %s AND is_active = TRUE
-            """, (category_id,)).fetchone()
+        reference_number = str(
+            data.get("reference_number") or ""
+        ).strip()
 
-            if not category:
-                raise ValueError("Kategori tidak ditemukan atau tidak aktif.")
+        notes = str(data.get("notes") or "").strip()
 
-            if category["transaction_type"] != transaction_type:
-                raise ValueError(
-                    "Jenis transaksi tidak sesuai dengan jenis kategori."
-                )
-
-            row = conn.execute("""
-                INSERT INTO transactions (
-                    transaction_date,
-                    transaction_type,
-                    category_id,
-                    description,
-                    amount,
-                    reference_number,
-                    notes
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING *
-            """, (
+        row = fetch_one("""
+            INSERT INTO transactions (
                 transaction_date,
                 transaction_type,
                 category_id,
                 description,
                 amount,
-                reference_number or None,
-                notes or None
-            )).fetchone()
+                reference_number,
+                notes
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+        """, (
+            transaction_date,
+            transaction_type,
+            category_id,
+            description,
+            amount,
+            reference_number,
+            notes
+        ))
 
-        return success(row, "Transaksi berhasil disimpan.", 201)
+        return success(
+            json_safe(row),
+            "Transaksi berhasil disimpan.",
+            201
+        )
 
     except ValueError as exc:
-        return error(str(exc))
-
+        return failure(str(exc))
     except Exception:
         app.logger.exception("Gagal menyimpan transaksi.")
-        return error("Gagal menyimpan transaksi.", 500)
+        return failure("Gagal menyimpan transaksi.", 500)
 
 
 @app.delete("/api/transactions/<transaction_id>")
 @login_required
 @csrf_required
 def delete_transaction(transaction_id):
-    """
-    Deletion is deliberately restricted.
-    Transactions linked to an advance cannot be deleted here.
-    """
-
     try:
-        UUID(transaction_id)
+        # Transaksi talangan awal tidak boleh dihapus.
+        advance = fetch_one("""
+            SELECT id
+            FROM fund_advances
+            WHERE initial_transaction_id = %s
+        """, (transaction_id,))
 
-        with get_db() as conn:
-            row = conn.execute("""
-                SELECT id, fund_advance_id
-                FROM transactions
-                WHERE id = %s
-                FOR UPDATE
-            """, (transaction_id,)).fetchone()
+        if advance:
+            return failure(
+                "Transaksi ini merupakan sumber talangan. "
+                "Tidak dapat dihapus."
+            )
 
-            if not row:
-                return error("Transaksi tidak ditemukan.", 404)
+        transaction = fetch_one("""
+            SELECT id, fund_advance_id
+            FROM transactions
+            WHERE id = %s
+        """, (transaction_id,))
 
-            if row["fund_advance_id"]:
-                return error(
-                    "Transaksi pengembalian talangan tidak dapat dihapus melalui fitur ini.",
-                    409
-                )
+        if not transaction:
+            return failure("Transaksi tidak ditemukan.", 404)
 
-            conn.execute("""
-                DELETE FROM transactions WHERE id = %s
-            """, (transaction_id,))
+        if transaction["fund_advance_id"]:
+            return failure(
+                "Transaksi pengembalian talangan tidak dapat "
+                "dihapus melalui menu transaksi biasa."
+            )
+
+        execute("""
+            DELETE FROM transactions
+            WHERE id = %s
+        """, (transaction_id,))
 
         return success(message="Transaksi berhasil dihapus.")
 
-    except ValueError:
-        return error("ID transaksi tidak valid.")
-
     except Exception:
         app.logger.exception("Gagal menghapus transaksi.")
-        return error("Gagal menghapus transaksi.", 500)
+        return failure("Gagal menghapus transaksi.", 500)
 
 
 # ============================================================
-# FUND ADVANCES
+# TALANGAN DANA
 # ============================================================
 
 @app.get("/api/advances")
@@ -590,302 +594,304 @@ def advances():
         ORDER BY advance_date DESC
     """)
 
-    return success(rows)
+    return success(json_safe(rows))
 
 
 @app.post("/api/advances")
 @login_required
 @csrf_required
 def create_advance():
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data talangan tidak valid.")
-
     try:
-        advance_date = parse_date(data.get("advance_date"))
-        amount = parse_amount(data.get("amount"))
-        purpose = required_text(data.get("purpose"), "Tujuan talangan", 500)
-        fund_source_id = required_text(
+        data = get_json()
+
+        source_id = required_text(
             data.get("fund_source_id"),
             "Sumber dana",
-            50
+            100
         )
 
-        notes = str(data.get("notes", "")).strip()
+        amount = parse_amount(data.get("amount"))
+        advance_date = parse_date(data.get("advance_date"))
+
+        purpose = required_text(
+            data.get("purpose"),
+            "Tujuan talangan",
+            500
+        )
+
+        notes = str(data.get("notes") or "").strip()
 
         with get_db() as conn:
-            source = conn.execute("""
-                SELECT id, name
-                FROM fund_sources
-                WHERE id = %s AND is_active = TRUE
-            """, (fund_source_id,)).fetchone()
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id, name, source_type
+                    FROM fund_sources
+                    WHERE id = %s
+                """, (source_id,))
 
-            if not source:
-                raise ValueError("Sumber dana tidak ditemukan.")
+                source = cur.fetchone()
 
-            category = conn.execute("""
-                SELECT id
-                FROM categories
-                WHERE name = %s
-                  AND transaction_type = 'income'
-                  AND is_active = TRUE
-                LIMIT 1
-            """, (
-                "Talangan " + source["name"]
-                if source["name"] != "Lainnya"
-                else "Pemasukan Lainnya",
-            )).fetchone()
+                if not source:
+                    return failure("Sumber dana tidak ditemukan.")
 
-            if not category:
-                raise ValueError(
-                    "Kategori pemasukan talangan belum tersedia untuk sumber dana ini."
+                category_name = (
+                    "Talangan " + source["name"]
                 )
 
-            transaction = conn.execute("""
-                INSERT INTO transactions (
-                    transaction_date,
-                    transaction_type,
-                    category_id,
-                    description,
+                cur.execute("""
+                    SELECT id
+                    FROM categories
+                    WHERE name = %s
+                      AND transaction_type = 'income'
+                      AND is_active = TRUE
+                    LIMIT 1
+                """, (category_name,))
+
+                category = cur.fetchone()
+
+                if not category:
+                    cur.execute("""
+                        SELECT id
+                        FROM categories
+                        WHERE name = 'Pemasukan Lainnya'
+                          AND transaction_type = 'income'
+                          AND is_active = TRUE
+                        LIMIT 1
+                    """)
+                    category = cur.fetchone()
+
+                if not category:
+                    raise ValueError(
+                        "Kategori pemasukan talangan tidak tersedia."
+                    )
+
+                cur.execute("""
+                    INSERT INTO transactions (
+                        transaction_date,
+                        transaction_type,
+                        category_id,
+                        description,
+                        amount,
+                        notes
+                    )
+                    VALUES (%s, 'income', %s, %s, %s, %s)
+                    RETURNING id
+                """, (
+                    advance_date,
+                    category["id"],
+                    "Talangan dari " + source["name"] + " - " + purpose,
                     amount,
                     notes
-                )
-                VALUES (%s, 'income', %s, %s, %s, %s)
-                RETURNING id
-            """, (
-                advance_date,
-                category["id"],
-                "Talangan dari " + source["name"] + " - " + purpose,
-                amount,
-                notes or None
-            )).fetchone()
+                ))
 
-            advance = conn.execute("""
-                INSERT INTO fund_advances (
-                    fund_source_id,
+                initial_transaction = cur.fetchone()
+
+                cur.execute("""
+                    INSERT INTO fund_advances (
+                        fund_source_id,
+                        advance_date,
+                        amount,
+                        purpose,
+                        initial_transaction_id,
+                        notes
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                """, (
+                    source_id,
                     advance_date,
                     amount,
                     purpose,
-                    initial_transaction_id,
+                    initial_transaction["id"],
                     notes
-                )
-                VALUES (%s, %s, %s, %s, %s, %s)
-                RETURNING *
-            """, (
-                fund_source_id,
-                advance_date,
-                amount,
-                purpose,
-                transaction["id"],
-                notes or None
-            )).fetchone()
+                ))
 
-        return success(advance, "Talangan berhasil dicatat.", 201)
+                result = cur.fetchone()
+
+        return success(
+            json_safe(result),
+            "Talangan berhasil dicatat sebagai pemasukan.",
+            201
+        )
 
     except ValueError as exc:
-        return error(str(exc))
-
+        return failure(str(exc))
     except Exception:
-        app.logger.exception("Gagal menyimpan talangan.")
-        return error("Gagal menyimpan talangan.", 500)
+        app.logger.exception("Gagal mencatat talangan.")
+        return failure("Gagal mencatat talangan.", 500)
 
-
-# ============================================================
-# ADVANCE REPAYMENTS
-# ============================================================
 
 @app.post("/api/advances/<advance_id>/repayments")
 @login_required
 @csrf_required
 def repay_advance(advance_id):
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data pengembalian tidak valid.")
-
     try:
-        UUID(advance_id)
+        data = get_json()
 
-        repayment_date = parse_date(data.get("transaction_date"))
         amount = parse_amount(data.get("amount"))
-        description = str(data.get("description", "")).strip()
-        notes = str(data.get("notes", "")).strip()
+        repayment_date = parse_date(data.get("transaction_date"))
+        notes = str(data.get("notes") or "").strip()
 
         with get_db() as conn:
-            advance = conn.execute("""
-                SELECT
-                    id,
-                    fund_source_id,
-                    amount,
-                    purpose
-                FROM fund_advances
-                WHERE id = %s
-                FOR UPDATE
-            """, (advance_id,)).fetchone()
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT
+                        fa.id,
+                        fa.amount,
+                        fs.name AS source_name
+                    FROM fund_advances fa
+                    JOIN fund_sources fs
+                      ON fs.id = fa.fund_source_id
+                    WHERE fa.id = %s
+                    FOR UPDATE
+                """, (advance_id,))
 
-            if not advance:
-                return error("Data talangan tidak ditemukan.", 404)
+                advance = cur.fetchone()
 
-            repaid = conn.execute("""
-                SELECT COALESCE(SUM(amount), 0) AS total
-                FROM transactions
-                WHERE fund_advance_id = %s
-                  AND transaction_type = 'expense'
-            """, (advance_id,)).fetchone()["total"]
+                if not advance:
+                    return failure("Data talangan tidak ditemukan.", 404)
 
-            remaining = Decimal(str(advance["amount"])) - Decimal(str(repaid))
+                cur.execute("""
+                    SELECT COALESCE(SUM(amount), 0) AS total
+                    FROM transactions
+                    WHERE fund_advance_id = %s
+                      AND transaction_type = 'expense'
+                """, (advance_id,))
 
-            if amount > remaining:
-                raise ValueError(
-                    "Pengembalian melebihi sisa talangan. "
-                    f"Sisa talangan: Rp{remaining:,.2f}"
+                repayment = cur.fetchone()
+                already_paid = Decimal(str(repayment["total"]))
+                original_amount = Decimal(str(advance["amount"]))
+                remaining = original_amount - already_paid
+
+                if amount > remaining:
+                    return failure(
+                        "Pengembalian melebihi sisa talangan. "
+                        f"Sisa: Rp{remaining:,.2f}"
+                    )
+
+                category_name = (
+                    "Pengembalian Talangan " + advance["source_name"]
                 )
 
-            source = conn.execute("""
-                SELECT name
-                FROM fund_sources
-                WHERE id = %s
-            """, (advance["fund_source_id"],)).fetchone()
+                cur.execute("""
+                    SELECT id
+                    FROM categories
+                    WHERE name = %s
+                      AND transaction_type = 'expense'
+                      AND is_active = TRUE
+                    LIMIT 1
+                """, (category_name,))
 
-            category_name = (
-                "Pengembalian Talangan " + source["name"]
-                if source and source["name"] != "Lainnya"
-                else "Pengeluaran Lainnya"
-            )
+                category = cur.fetchone()
 
-            category = conn.execute("""
-                SELECT id
-                FROM categories
-                WHERE name = %s
-                  AND transaction_type = 'expense'
-                  AND is_active = TRUE
-                LIMIT 1
-            """, (category_name,)).fetchone()
+                if not category:
+                    cur.execute("""
+                        SELECT id
+                        FROM categories
+                        WHERE name = 'Pengeluaran Lainnya'
+                          AND transaction_type = 'expense'
+                          AND is_active = TRUE
+                        LIMIT 1
+                    """)
+                    category = cur.fetchone()
 
-            if not category:
-                raise ValueError(
-                    f"Kategori '{category_name}' belum tersedia."
-                )
+                if not category:
+                    raise ValueError(
+                        "Kategori pengembalian talangan tidak tersedia."
+                    )
 
-            final_description = description or (
-                "Pengembalian talangan " +
-                (source["name"] if source else "Lainnya") +
-                " - " + advance["purpose"]
-            )
-
-            transaction = conn.execute("""
-                INSERT INTO transactions (
-                    transaction_date,
-                    transaction_type,
-                    category_id,
-                    description,
+                cur.execute("""
+                    INSERT INTO transactions (
+                        transaction_date,
+                        transaction_type,
+                        category_id,
+                        description,
+                        amount,
+                        fund_advance_id,
+                        notes
+                    )
+                    VALUES (%s, 'expense', %s, %s, %s, %s, %s)
+                    RETURNING *
+                """, (
+                    repayment_date,
+                    category["id"],
+                    "Pengembalian talangan kepada "
+                    + advance["source_name"],
                     amount,
-                    fund_advance_id,
+                    advance_id,
                     notes
-                )
-                VALUES (%s, 'expense', %s, %s, %s, %s, %s)
-                RETURNING *
-            """, (
-                repayment_date,
-                category["id"],
-                final_description,
-                amount,
-                advance_id,
-                notes or None
-            )).fetchone()
+                ))
+
+                result = cur.fetchone()
 
         return success(
-            transaction,
-            "Pengembalian talangan berhasil dicatat."
+            json_safe(result),
+            "Pengembalian talangan berhasil dicatat.",
+            201
         )
 
     except ValueError as exc:
-        return error(str(exc))
-
+        return failure(str(exc))
     except Exception:
-        app.logger.exception("Gagal menyimpan pengembalian talangan.")
-        return error("Gagal menyimpan pengembalian talangan.", 500)
+        app.logger.exception("Gagal mencatat pengembalian talangan.")
+        return failure("Gagal mencatat pengembalian talangan.", 500)
 
 
 # ============================================================
-# FUND SOURCES
-# ============================================================
-
-@app.get("/api/fund-sources")
-@login_required
-def fund_sources():
-    rows = fetch_all("""
-        SELECT id, name, source_type
-        FROM fund_sources
-        WHERE is_active = TRUE
-        ORDER BY name
-    """)
-
-    return success(rows)
-
-
-# ============================================================
-# OPENING BALANCE
+# SALDO AWAL
 # ============================================================
 
 @app.get("/api/opening-balances")
 @login_required
-def get_opening_balances():
+def opening_balances():
     rows = fetch_all("""
-        SELECT id, period_start, amount, notes
+        SELECT id, period_start, amount, notes, created_at
         FROM opening_balances
         ORDER BY period_start DESC
     """)
 
-    return success(rows)
+    return success(json_safe(rows))
 
 
 @app.post("/api/opening-balances")
 @login_required
 @csrf_required
-def set_opening_balance():
-    data = get_json()
-
-    if not isinstance(data, dict):
-        return error("Data saldo awal tidak valid.")
-
+def create_opening_balance():
     try:
+        data = get_json()
+
         period_start = parse_date(data.get("period_start"))
-        amount = Decimal(str(data.get("amount", 0)))
+        amount = parse_amount(
+            data.get("amount"),
+            allow_zero=True
+        )
+        notes = str(data.get("notes") or "").strip()
 
-        if not amount.is_finite():
-            raise ValueError("Saldo awal tidak valid.")
-
-        notes = str(data.get("notes", "")).strip()
-
-        with get_db() as conn:
-            row = conn.execute("""
-                INSERT INTO opening_balances (
-                    period_start,
-                    amount,
-                    notes
-                )
-                VALUES (%s, %s, %s)
-                ON CONFLICT (period_start)
-                DO UPDATE SET
-                    amount = EXCLUDED.amount,
-                    notes = EXCLUDED.notes
-                RETURNING *
-            """, (
+        row = fetch_one("""
+            INSERT INTO opening_balances (
                 period_start,
                 amount,
-                notes or None
-            )).fetchone()
+                notes
+            )
+            VALUES (%s, %s, %s)
+            RETURNING *
+        """, (period_start, amount, notes))
 
-        return success(row, "Saldo awal berhasil disimpan.")
+        return success(
+            json_safe(row),
+            "Saldo awal berhasil disimpan.",
+            201
+        )
 
     except ValueError as exc:
-        return error(str(exc))
-
+        return failure(str(exc))
+    except UniqueViolation:
+        return failure(
+            "Saldo awal untuk tanggal tersebut sudah tersedia."
+        )
     except Exception:
         app.logger.exception("Gagal menyimpan saldo awal.")
-        return error("Gagal menyimpan saldo awal.", 500)
+        return failure("Gagal menyimpan saldo awal.", 500)
 
 
 # ============================================================
@@ -896,7 +902,7 @@ def set_opening_balance():
 @login_required
 def dashboard():
     try:
-        today = date.today()
+        today = datetime.now(JAKARTA).date()
         month_start = today.replace(day=1)
 
         opening = fetch_one("""
@@ -909,92 +915,92 @@ def dashboard():
 
         if opening:
             base_date = opening["period_start"]
-            base_amount = opening["amount"]
+            opening_amount = Decimal(str(opening["amount"]))
         else:
             base_date = date(1900, 1, 1)
-            base_amount = Decimal("0")
+            opening_amount = Decimal("0")
 
         totals = fetch_one("""
             SELECT
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'income'
-                    THEN amount ELSE 0 END
-                ), 0) AS total_income,
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'income'
+                    ), 0
+                ) AS total_income,
 
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'expense'
-                    THEN amount ELSE 0 END
-                ), 0) AS total_expense
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'expense'
+                    ), 0
+                ) AS total_expense,
+
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'income'
+                          AND transaction_date >= %s
+                    ), 0
+                ) AS month_income,
+
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'expense'
+                          AND transaction_date >= %s
+                    ), 0
+                ) AS month_expense
+
             FROM transactions
             WHERE transaction_date >= %s
               AND transaction_date <= %s
-        """, (base_date, today))
+        """, (month_start, month_start, base_date, today))
 
-        monthly = fetch_one("""
-            SELECT
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'income'
-                    THEN amount ELSE 0 END
-                ), 0) AS income,
+        income = Decimal(str(totals["total_income"]))
+        expense = Decimal(str(totals["total_expense"]))
+        month_income = Decimal(str(totals["month_income"]))
+        month_expense = Decimal(str(totals["month_expense"]))
 
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'expense'
-                    THEN amount ELSE 0 END
-                ), 0) AS expense
-            FROM transactions
-            WHERE transaction_date >= %s
-              AND transaction_date <= %s
-        """, (month_start, today))
-
-        current_balance = (
-            Decimal(str(base_amount))
-            + Decimal(str(totals["total_income"]))
-            - Decimal(str(totals["total_expense"]))
-        )
-
-        outstanding = fetch_one("""
-            SELECT COALESCE(SUM(remaining_amount), 0) AS total
-            FROM v_fund_advance_balances
-        """)["total"]
+        current_balance = opening_amount + income - expense
 
         return success({
-            "date": today,
-            "opening_balance": base_amount,
-            "total_income": totals["total_income"],
-            "total_expense": totals["total_expense"],
-            "current_balance": current_balance,
-            "monthly_income": monthly["income"],
-            "monthly_expense": monthly["expense"],
-            "outstanding_advances": outstanding
+            "date": today.isoformat(),
+            "opening_balance": str(opening_amount),
+            "total_income": str(income),
+            "total_expense": str(expense),
+            "current_balance": str(current_balance),
+            "month_income": str(month_income),
+            "month_expense": str(month_expense),
+            "month_net": str(month_income - month_expense)
         })
 
     except Exception:
         app.logger.exception("Dashboard gagal dimuat.")
-        return error("Gagal mengambil data dashboard.", 500)
+        return failure("Data dashboard tidak dapat dimuat.", 500)
 
 
 # ============================================================
-# MONTHLY REPORT
+# LAPORAN BULANAN
 # ============================================================
 
 @app.get("/api/reports/monthly")
 @login_required
 def monthly_report():
     try:
-        year = int(request.args.get("year", date.today().year))
-        month = int(request.args.get("month", date.today().month))
+        year = int(request.args.get("year", datetime.now(JAKARTA).year))
+        month = int(request.args.get("month", datetime.now(JAKARTA).month))
 
-        if year < 2000 or year > 2200 or month < 1 or month > 12:
-            raise ValueError("Periode laporan tidak valid.")
+        if not 1 <= month <= 12:
+            return failure("Bulan tidak valid.")
+
+        if not 2000 <= year <= 2100:
+            return failure("Tahun tidak valid.")
 
         start_date = date(year, month, 1)
 
         if month == 12:
-            end_date = date(year + 1, 1, 1)
+            next_month = date(year + 1, 1, 1)
         else:
-            end_date = date(year, month + 1, 1)
+            next_month = date(year, month + 1, 1)
 
-        end_inclusive = date.fromordinal(end_date.toordinal() - 1)
+        end_date = next_month - timedelta(days=1)
 
         opening = fetch_one("""
             SELECT period_start, amount
@@ -1006,31 +1012,35 @@ def monthly_report():
 
         if opening:
             base_date = opening["period_start"]
-            base_amount = Decimal(str(opening["amount"]))
+            opening_amount = Decimal(str(opening["amount"]))
         else:
             base_date = date(1900, 1, 1)
-            base_amount = Decimal("0")
+            opening_amount = Decimal("0")
 
         previous = fetch_one("""
             SELECT
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'income'
-                    THEN amount ELSE 0 END
-                ), 0) AS income,
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'income'
+                    ), 0
+                ) AS income,
 
-                COALESCE(SUM(
-                    CASE WHEN transaction_type = 'expense'
-                    THEN amount ELSE 0 END
-                ), 0) AS expense
+                COALESCE(
+                    SUM(amount) FILTER (
+                        WHERE transaction_type = 'expense'
+                    ), 0
+                ) AS expense
+
             FROM transactions
             WHERE transaction_date >= %s
               AND transaction_date < %s
         """, (base_date, start_date))
 
-        opening_balance = (
-            base_amount
-            + Decimal(str(previous["income"]))
-            - Decimal(str(previous["expense"]))
+        previous_income = Decimal(str(previous["income"]))
+        previous_expense = Decimal(str(previous["expense"]))
+
+        balance_before_month = (
+            opening_amount + previous_income - previous_expense
         )
 
         rows = fetch_all("""
@@ -1038,100 +1048,90 @@ def monthly_report():
                 t.id,
                 t.transaction_date,
                 t.transaction_type,
-                c.name AS category_name,
                 t.description,
                 t.amount,
                 t.reference_number,
+                c.name AS category_name,
                 t.notes
             FROM transactions t
             LEFT JOIN categories c ON c.id = t.category_id
             WHERE t.transaction_date >= %s
-              AND t.transaction_date <= %s
+              AND t.transaction_date < %s
             ORDER BY t.transaction_date ASC, t.created_at ASC
-        """, (start_date, end_inclusive))
+        """, (start_date, next_month))
 
-        total_income = Decimal("0")
-        total_expense = Decimal("0")
-        balance = opening_balance
+        income_total = Decimal("0")
+        expense_total = Decimal("0")
+        running_balance = balance_before_month
         ledger = []
 
         for row in rows:
             amount = Decimal(str(row["amount"]))
 
             if row["transaction_type"] == "income":
-                total_income += amount
-                balance += amount
-                income = amount
-                expense = Decimal("0")
+                income_total += amount
+                running_balance += amount
             else:
-                total_expense += amount
-                balance -= amount
-                income = Decimal("0")
-                expense = amount
+                expense_total += amount
+                running_balance -= amount
 
-            item = dict(row)
-            item["income"] = income
-            item["expense"] = expense
-            item["balance"] = balance
+            item = json_safe(row)
+            item["running_balance"] = str(running_balance)
             ledger.append(item)
 
         return success({
-            "period": {
-                "year": year,
-                "month": month,
-                "start_date": start_date,
-                "end_date": end_inclusive
-            },
-            "opening_balance": opening_balance,
-            "total_income": total_income,
-            "total_expense": total_expense,
-            "closing_balance": balance,
+            "year": year,
+            "month": month,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "opening_balance": str(balance_before_month),
+            "total_income": str(income_total),
+            "total_expense": str(expense_total),
+            "closing_balance": str(
+                balance_before_month + income_total - expense_total
+            ),
             "transactions": ledger
         })
 
-    except ValueError as exc:
-        return error(str(exc))
-
+    except ValueError:
+        return failure("Parameter laporan tidak valid.")
     except Exception:
-        app.logger.exception("Laporan bulanan gagal.")
-        return error("Gagal membuat laporan bulanan.", 500)
+        app.logger.exception("Laporan bulanan gagal dibuat.")
+        return failure("Laporan bulanan tidak dapat dibuat.", 500)
 
 
 # ============================================================
-# ERROR HANDLERS
+# ERROR HANDLER
 # ============================================================
 
 @app.errorhandler(404)
-def not_found(_error):
-    if request.path.startswith("/api/"):
-        return error("Endpoint tidak ditemukan.", 404)
-
-    return error("Halaman tidak ditemukan.", 404)
+def not_found(error):
+    return failure("Endpoint tidak ditemukan.", 404)
 
 
 @app.errorhandler(405)
-def method_not_allowed(_error):
-    return error("Metode request tidak diizinkan.", 405)
+def method_not_allowed(error):
+    return failure("Metode permintaan tidak diizinkan.", 405)
 
 
 @app.errorhandler(413)
-def request_too_large(_error):
-    return error("Ukuran data terlalu besar.", 413)
+def request_too_large(error):
+    return failure("Ukuran data terlalu besar.", 413)
 
 
 @app.errorhandler(500)
-def internal_error(_error):
+def internal_error(error):
     app.logger.exception("Internal server error.")
-    return error("Terjadi kesalahan internal server.", 500)
+    return failure("Terjadi kesalahan pada server.", 500)
 
 
 # ============================================================
-# LOCAL DEVELOPMENT
+# VERCEL ENTRY POINT / LOCAL DEVELOPMENT
 # ============================================================
 
 if __name__ == "__main__":
     app.run(
         host="127.0.0.1",
-        port=int(os.getenv("PORT", "5000")),
+        port=7009,
         debug=False
     )
