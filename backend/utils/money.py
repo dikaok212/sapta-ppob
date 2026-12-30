@@ -1,1 +1,72 @@
-"""Safe money parsing and formatting helpers."""\nfrom decimal import Decimal, InvalidOperation, ROUND_HALF_UP\n\nCENT = Decimal("0.01")\n\n\ndef parse_amount(value, *, allow_zero: bool = False) -> Decimal:\n    if value is None or isinstance(value, bool):\n        raise ValueError("Nominal wajib diisi dengan angka yang valid.")\n    raw = str(value).strip().replace("Rp", "").replace("rp", "").replace(" ", "")\n    # API menerima angka polos atau format Indonesia seperti 1.250.000,50.\n    if "," in raw:\n        raw = raw.replace(".", "").replace(",", ".")\n    elif raw.count(".") > 1:\n        raw = raw.replace(".", "")\n    try:\n        amount = Decimal(raw).quantize(CENT, rounding=ROUND_HALF_UP)\n    except (InvalidOperation, ValueError):\n        raise ValueError("Nominal tidak valid.")\n    if not amount.is_finite():\n        raise ValueError("Nominal harus berupa angka terbatas.")\n    if amount < 0 or (amount == 0 and not allow_zero):\n        raise ValueError("Nominal harus lebih besar dari nol.")\n    return amount\n\n\ndef format_idr(value) -> str:\n    amount = Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)\n    whole, fraction = f"{amount:.2f}".split(".")\n    grouped = f"{int(whole):,}".replace(",", ".")\n    return f"Rp{grouped},{fraction}"\n
+
+"""Safe money parsing and formatting helpers."""
+
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+
+CENT = Decimal("0.01")
+
+
+def parse_amount(
+    value,
+    *,
+    allow_zero: bool = False,
+) -> Decimal:
+    """Parse monetary input into a validated Decimal."""
+
+    if value is None or isinstance(value, bool):
+        raise ValueError(
+            "Nominal wajib diisi dengan angka yang valid."
+        )
+
+    raw = (
+        str(value)
+        .strip()
+        .replace("Rp", "")
+        .replace("rp", "")
+        .replace(" ", "")
+    )
+
+    # Support Indonesian number format:
+    # 1.250.000,50
+    if "," in raw:
+        raw = raw.replace(".", "").replace(",", ".")
+    elif raw.count(".") > 1:
+        raw = raw.replace(".", "")
+
+    try:
+        amount = Decimal(raw).quantize(
+            CENT,
+            rounding=ROUND_HALF_UP,
+        )
+    except (InvalidOperation, ValueError):
+        raise ValueError("Nominal tidak valid.")
+
+    if not amount.is_finite():
+        raise ValueError(
+            "Nominal harus berupa angka terbatas."
+        )
+
+    if amount < 0 or (
+        amount == 0 and not allow_zero
+    ):
+        raise ValueError(
+            "Nominal harus lebih besar dari nol."
+        )
+
+    return amount
+
+
+def format_idr(value) -> str:
+    """Format a monetary value into Indonesian Rupiah."""
+
+    amount = Decimal(str(value)).quantize(
+        CENT,
+        rounding=ROUND_HALF_UP,
+    )
+
+    whole, fraction = f"{amount:.2f}".split(".")
+
+    grouped = f"{int(whole):,}".replace(",", ".")
+
+    return f"Rp{grouped},{fraction}"
