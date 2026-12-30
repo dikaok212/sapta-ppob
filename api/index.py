@@ -1,3 +1,4 @@
+
 import os
 import uuid
 import hmac
@@ -11,6 +12,8 @@ from psycopg.rows import dict_row
 from psycopg.errors import UniqueViolation, ForeignKeyViolation
 from flask import Flask, request, jsonify, session
 from werkzeug.security import check_password_hash
+
+from backend.routes.frontend import frontend_bp
 
 from backend.services.provider_deposits import (
     ProviderDepositError,
@@ -58,6 +61,13 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
     MAX_CONTENT_LENGTH=2 * 1024 * 1024
 )
+
+
+# ============================================================
+# FRONTEND SAPTA PPOB
+# ============================================================
+
+app.register_blueprint(frontend_bp)
 
 
 # ============================================================
