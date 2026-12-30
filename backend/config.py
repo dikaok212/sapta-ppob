@@ -1,1 +1,64 @@
-"""Centralized application configuration."""\nimport os\nfrom dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass Settings:\n    database_url: str\n    session_secret: str\n    admin_username: str\n    admin_password: str\n    is_vercel: bool\n    timezone: str = "Asia/Jakarta"\n\n\ndef load_settings() -> Settings:\n    is_vercel = os.getenv("VERCEL", "").lower() == "1"\n    database_url = os.getenv("DATABASE_URL", "").strip()\n    session_secret = os.getenv("SESSION_SECRET", "").strip()\n    admin_username = os.getenv("ADMIN_USERNAME", "").strip()\n    admin_password = os.getenv("ADMIN_PASSWORD", "").strip()\n\n    missing = []\n    if not database_url:\n        missing.append("DATABASE_URL")\n    if not session_secret:\n        missing.append("SESSION_SECRET")\n    if not admin_username:\n        missing.append("ADMIN_USERNAME")\n    if not admin_password:\n        missing.append("ADMIN_PASSWORD")\n\n    if missing:\n        location = "Vercel Environment Variables" if is_vercel else "environment/.env"\n        raise RuntimeError(\n            "Konfigurasi belum lengkap: " + ", ".join(missing) +\n            f". Atur variabel tersebut melalui {location}."\n        )\n\n    if len(session_secret) < 32:\n        raise RuntimeError("SESSION_SECRET minimal harus 32 karakter.")\n\n    return Settings(\n        database_url=database_url,\n        session_secret=session_secret,\n        admin_username=admin_username,\n        admin_password=admin_password,\n        is_vercel=is_vercel,\n    )\n
+
+"""Centralized application configuration."""
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    session_secret: str
+    admin_username: str
+    admin_password: str
+    is_vercel: bool
+    timezone: str = "Asia/Jakarta"
+
+
+def load_settings() -> Settings:
+    is_vercel = os.getenv("VERCEL", "").lower() == "1"
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    session_secret = os.getenv("SESSION_SECRET", "").strip()
+    admin_username = os.getenv("ADMIN_USERNAME", "").strip()
+    admin_password = os.getenv("ADMIN_PASSWORD", "").strip()
+
+    missing = []
+
+    if not database_url:
+        missing.append("DATABASE_URL")
+
+    if not session_secret:
+        missing.append("SESSION_SECRET")
+
+    if not admin_username:
+        missing.append("ADMIN_USERNAME")
+
+    if not admin_password:
+        missing.append("ADMIN_PASSWORD")
+
+    if missing:
+        location = (
+            "Vercel Environment Variables"
+            if is_vercel
+            else "environment/.env"
+        )
+
+        raise RuntimeError(
+            "Konfigurasi belum lengkap: "
+            + ", ".join(missing)
+            + f". Atur variabel tersebut melalui {location}."
+        )
+
+    if len(session_secret) < 32:
+        raise RuntimeError(
+            "SESSION_SECRET minimal harus 32 karakter."
+        )
+
+    return Settings(
+        database_url=database_url,
+        session_secret=session_secret,
+        admin_username=admin_username,
+        admin_password=admin_password,
+        is_vercel=is_vercel,
+    )
