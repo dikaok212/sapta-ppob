@@ -1,20 +1,17 @@
 """Cash transaction service for SAPTA PPOB.
 
-This module handles ordinary cashbook entries only. Advance creation/repayment
-and provider-deposit pairing are intentionally handled by their own services.
+Handles ordinary cashbook entries only. Advance and provider-deposit operations
+belong to their dedicated services.
 """
 from datetime import date
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from psycopg.errors import ForeignKeyViolation, UniqueViolation
-
 from backend.database import get_db
-from backend.utils.dates import parse_date
+from backend.utils.dates import parse_date, today_local
 from backend.utils.money import parse_amount
 from backend.validators import required_text, optional_text
-
 
 VALID_TYPES = {"income", "expense"}
 MAX_LIMIT = 2000
@@ -33,9 +30,7 @@ def _uuid(value: Any, label: str = "ID transaksi") -> str:
 
 
 def _row_to_dict(row):
-    if row is None:
-        return None
-    return dict(row)
+    return dict(row) if row is not None else None
 
 
 def list_transactions(
@@ -58,20 +53,19 @@ def list_transactions(
     if offset < 0:
         raise TransactionServiceError("Offset tidak boleh negatif.")
 
+    start = parse_date(start_date, "tanggal awal") if start_date not in (None, "") else None
+    end = parse_date(end_date, "tanggal akhir") if end_date not in (None, "") else None
+    if start and end and start > end:
+        raise TransactionServiceError("Tanggal awal tidak boleh melewati tanggal akhir.")
+
     conditions = []
     params = []
-
-    if start_date not in (None, ""):
+    if start:
         conditions.append("t.transaction_date >= %s")
-        params.append(parse_date(start_date, "tanggal awal"))
-
-    if end_date not in (None, ""):
+        params.append(start)
+    if end:
         conditions.append("t.transaction_date <= %s")
-        params.append(parse_date(end_date, "tanggal akhir"))
-
-    if start_date and end_date:
-        if parse_date(start_date, "tanggal awal") > parse_date(end_date, "tanggal akhir"):
-            raise TransactionServiceError("Tanggal awal tidak boleh melewati tanggal akhir.")
+        params.append(end)
 
     if transaction_type not in (None, ""):
         if transaction_type not in VALID_TYPES:
@@ -90,17 +84,9 @@ def list_transactions(
         rows = conn.execute(
             f"""
             SELECT
-                t.id,
-                t.transaction_date,
-                t.transaction_type,
-                t.category_id,
-                c.name AS category_name,
-                t.description,
-                t.amount,
-                t.reference_number,
-                t.fund_advance_id,
-                t.notes,
-                t.created_at
+                t.id, t.transaction_date, t.transaction_type, t.category_id,
+                c.name AS category_name, t.description, t.amount,
+                t.reference_number, t.fund_advance_id, t.notes, t.created_at
             FROM transactions AS t
             LEFT JOIN categories AS c ON c.id = t.category_id
             {where_sql}
@@ -109,7 +95,6 @@ def list_transactions(
             """,
             tuple(params),
         ).fetchall()
-
     return [_row_to_dict(row) for row in rows]
 
 
@@ -127,7 +112,7 @@ def create_transaction(data: dict) -> dict:
         transaction_date = (
             parse_date(data["transaction_date"], "tanggal transaksi")
             if data.get("transaction_date")
-            else date.today()
+            else today_local()
         )
     except ValueError as exc:
         raise TransactionServiceError(str(exc))
@@ -137,7 +122,6 @@ def create_transaction(data: dict) -> dict:
     reference_number = optional_text(data, "reference_number", 150)
     notes = optional_text(data, "notes", 2000)
 
-    # Ordinary transaction endpoint must not create or alter an advance repayment.
     if data.get("fund_advance_id"):
         raise TransactionServiceError(
             "Transaksi talangan harus dibuat melalui layanan talangan."
@@ -155,7 +139,6 @@ def create_transaction(data: dict) -> dict:
 
         if not category:
             raise TransactionServiceError("Kategori tidak ditemukan atau tidak aktif.")
-
         if category["transaction_type"] != transaction_type:
             raise TransactionServiceError(
                 "Jenis transaksi tidak sesuai dengan jenis kategori."
@@ -164,13 +147,8 @@ def create_transaction(data: dict) -> dict:
         row = conn.execute(
             """
             INSERT INTO transactions (
-                transaction_date,
-                transaction_type,
-                category_id,
-                description,
-                amount,
-                reference_number,
-                notes
+                transaction_date, transaction_type, category_id, description,
+                amount, reference_number, notes
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             RETURNING
@@ -179,13 +157,8 @@ def create_transaction(data: dict) -> dict:
                 notes, created_at
             """,
             (
-                transaction_date,
-                transaction_type,
-                category_id,
-                description,
-                amount,
-                reference_number,
-                notes,
+                transaction_date, transaction_type, category_id, description,
+                amount, reference_number, notes,
             ),
         ).fetchone()
 
@@ -199,7 +172,6 @@ def delete_transaction(transaction_id: str) -> dict:
     transaction_id = _uuid(transaction_id)
 
     with get_db() as conn:
-        # Lock the target row to avoid races with another operation.
         row = conn.execute(
             """
             SELECT id, fund_advance_id
@@ -212,7 +184,6 @@ def delete_transaction(transaction_id: str) -> dict:
 
         if not row:
             raise TransactionServiceError("Transaksi tidak ditemukan.")
-
         if row["fund_advance_id"] is not None:
             raise TransactionServiceError(
                 "Transaksi pengembalian talangan tidak dapat dihapus melalui menu transaksi biasa."
@@ -220,25 +191,19 @@ def delete_transaction(transaction_id: str) -> dict:
 
         initial_advance = conn.execute(
             """
-            SELECT id
-            FROM fund_advances
+            SELECT id FROM fund_advances
             WHERE initial_transaction_id = %s
             LIMIT 1
             """,
             (transaction_id,),
         ).fetchone()
-
         if initial_advance:
             raise TransactionServiceError(
                 "Transaksi ini merupakan pencatatan talangan awal dan tidak boleh dihapus."
             )
 
         deleted = conn.execute(
-            """
-            DELETE FROM transactions
-            WHERE id = %s
-            RETURNING id
-            """,
+            "DELETE FROM transactions WHERE id = %s RETURNING id",
             (transaction_id,),
         ).fetchone()
 
