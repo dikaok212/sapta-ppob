@@ -4,7 +4,6 @@ A fund advance is recorded as cash income when funds enter PPOB cash.
 Repayments are recorded as cash expenses and linked to the advance record.
 All paired database writes happen in one PostgreSQL transaction.
 """
-from datetime import date
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -12,7 +11,7 @@ from uuid import UUID
 from backend.database import get_db
 from backend.utils.dates import parse_date, today_local
 from backend.utils.money import parse_amount
-from backend.validators import required_text, optional_text
+from backend.validators import optional_text, required_text
 
 
 class AdvanceServiceError(ValueError):
@@ -91,7 +90,7 @@ def get_advance(advance_id: str) -> dict:
 
 
 def create_advance(data: dict) -> dict:
-    """Record incoming funds and create the linked advance in one transaction."""
+    """Record incoming funds and create the linked advance atomically."""
     if not isinstance(data, dict):
         raise AdvanceServiceError("Body request harus berupa objek JSON.")
 
@@ -121,22 +120,22 @@ def create_advance(data: dict) -> dict:
         if not source:
             raise AdvanceServiceError("Sumber dana tidak ditemukan.")
 
-        category_name = "Talangan " + source["name"]
+        requested_category_name = "Talangan " + source["name"]
         category = conn.execute(
             """
-            SELECT id FROM categories
+            SELECT id, name FROM categories
             WHERE name = %s
               AND transaction_type = 'income'
               AND is_active = TRUE
             LIMIT 1
             """,
-            (category_name,),
+            (requested_category_name,),
         ).fetchone()
 
         if not category:
             category = conn.execute(
                 """
-                SELECT id FROM categories
+                SELECT id, name FROM categories
                 WHERE name = 'Pemasukan Lainnya'
                   AND transaction_type = 'income'
                   AND is_active = TRUE
@@ -190,6 +189,7 @@ def create_advance(data: dict) -> dict:
     result = _dict(advance)
     result["source_name"] = source["name"]
     result["initial_transaction_id"] = str(result["initial_transaction_id"])
+    result["category_name"] = category["name"]
     result["repaid_amount"] = Decimal("0.00")
     result["remaining_amount"] = amount
     result["status"] = "open"
@@ -252,22 +252,24 @@ def repay_advance(advance_id: str, data: dict) -> dict:
                 f"Pengembalian melebihi sisa talangan. Sisa: Rp{remaining:,.2f}"
             )
 
-        category_name = "Pengembalian Talangan " + advance["source_name"]
+        requested_category_name = (
+            "Pengembalian Talangan " + advance["source_name"]
+        )
         category = conn.execute(
             """
-            SELECT id FROM categories
+            SELECT id, name FROM categories
             WHERE name = %s
               AND transaction_type = 'expense'
               AND is_active = TRUE
             LIMIT 1
             """,
-            (category_name,),
+            (requested_category_name,),
         ).fetchone()
 
         if not category:
             category = conn.execute(
                 """
-                SELECT id FROM categories
+                SELECT id, name FROM categories
                 WHERE name = 'Pengeluaran Lainnya'
                   AND transaction_type = 'expense'
                   AND is_active = TRUE
@@ -305,7 +307,7 @@ def repay_advance(advance_id: str, data: dict) -> dict:
         ).fetchone()
 
     result = _dict(row)
-    result["category_name"] = category_name
+    result["category_name"] = category["name"]
     result["remaining_after_repayment"] = remaining - amount
     result["advance_status"] = (
         "paid" if remaining == amount else "partial"
