@@ -1,1 +1,70 @@
-"""Authentication primitives for the Flask API."""\nfrom functools import wraps\nfrom hmac import compare_digest\n\nfrom flask import current_app, jsonify, request, session\nfrom werkzeug.security import check_password_hash\n\n\ndef verify_admin_password(candidate: str) -> bool:\n    expected = current_app.config.get("ADMIN_PASSWORD", "")\n    if not isinstance(candidate, str) or not expected:\n        return False\n    # Hash Werkzeug supported; plaintext environment value retained for simple setup.\n    if expected.startswith(("scrypt:", "pbkdf2:")):\n        try:\n            return check_password_hash(expected, candidate)\n        except (ValueError, TypeError):\n            return False\n    return compare_digest(candidate, expected)\n\n\ndef login_required(function):\n    @wraps(function)\n    def wrapper(*args, **kwargs):\n        if not session.get("authenticated"):\n            return jsonify({"success": False, "error": "Akses tidak sah. Silakan login."}), 401\n        return function(*args, **kwargs)\n    return wrapper\n\n\ndef csrf_required(function):\n    @wraps(function)\n    def wrapper(*args, **kwargs):\n        expected = session.get("csrf_token")\n        supplied = request.headers.get("X-CSRF-Token", "")\n        if not expected or not supplied or not compare_digest(expected, supplied):\n            return jsonify({"success": False, "error": "Token keamanan tidak valid."}), 403\n        return function(*args, **kwargs)\n    return wrapper\n
+
+"""Authentication primitives for the Flask API."""
+
+from functools import wraps
+from hmac import compare_digest
+
+from flask import current_app, jsonify, request, session
+from werkzeug.security import check_password_hash
+
+
+def verify_admin_password(candidate: str) -> bool:
+    """Verify admin password from Flask application config."""
+    expected = current_app.config.get("ADMIN_PASSWORD", "")
+
+    if not isinstance(candidate, str) or not expected:
+        return False
+
+    # Support Werkzeug password hashes and plaintext environment values.
+    if expected.startswith(("scrypt:", "pbkdf2:")):
+        try:
+            return check_password_hash(expected, candidate)
+        except (ValueError, TypeError):
+            return False
+
+    return compare_digest(candidate, expected)
+
+
+def login_required(function):
+    """Require an authenticated session."""
+
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        if not session.get("authenticated"):
+            return (
+                jsonify({
+                    "success": False,
+                    "error": "Akses tidak sah. Silakan login.",
+                }),
+                401,
+            )
+
+        return function(*args, **kwargs)
+
+    return wrapper
+
+
+def csrf_required(function):
+    """Require a valid CSRF token for protected requests."""
+
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        expected = session.get("csrf_token")
+        supplied = request.headers.get("X-CSRF-Token", "")
+
+        if (
+            not expected
+            or not supplied
+            or not compare_digest(expected, supplied)
+        ):
+            return (
+                jsonify({
+                    "success": False,
+                    "error": "Token keamanan tidak valid.",
+                }),
+                403,
+            )
+
+        return function(*args, **kwargs)
+
+    return wrapper
