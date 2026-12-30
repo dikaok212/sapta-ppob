@@ -1,1 +1,56 @@
-"""PostgreSQL connection and transaction helpers."""\nfrom contextlib import contextmanager\nfrom typing import Iterator\n\nimport psycopg\nfrom psycopg.rows import dict_row\n\nfrom backend.config import load_settings\n\n\n_settings = None\n\n\ndef get_settings():\n    global _settings\n    if _settings is None:\n        _settings = load_settings()\n    return _settings\n\n\n@contextmanager\ndef get_db() -> Iterator[psycopg.Connection]:\n    \"\"\"Open one connection; commit on success and rollback on exception.\"\"\"\n    settings = get_settings()\n    conn = psycopg.connect(\n        settings.database_url,\n        sslmode="require",\n        row_factory=dict_row,\n        connect_timeout=10,\n    )\n    try:\n        with conn:\n            yield conn\n    finally:\n        conn.close()\n\n\ndef check_database() -> dict:\n    \"\"\"Return a minimal database connectivity result.\"\"\"\n    with get_db() as conn:\n        row = conn.execute("SELECT current_database() AS database_name, NOW() AS server_time").fetchone()\n    return {\n        "connected": True,\n        "database": row["database_name"],\n        "server_time": row["server_time"].isoformat(),\n    }\n
+
+"""PostgreSQL connection and transaction helpers."""
+
+from contextlib import contextmanager
+from typing import Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+
+from backend.config import load_settings
+
+
+_settings = None
+
+
+def get_settings():
+    global _settings
+
+    if _settings is None:
+        _settings = load_settings()
+
+    return _settings
+
+
+@contextmanager
+def get_db() -> Iterator[psycopg.Connection]:
+    """Open one connection; commit on success and rollback on exception."""
+
+    settings = get_settings()
+
+    conn = psycopg.connect(
+        settings.database_url,
+        sslmode="require",
+        row_factory=dict_row,
+        connect_timeout=10,
+    )
+
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def check_database() -> dict:
+    """Return a minimal database connectivity result."""
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT current_database() AS database_name"
+        ).fetchone()
+
+        return {
+            "connected": True,
+            "database": row["database_name"],
+        }
