@@ -1043,9 +1043,6 @@ def provider_topup(provider_account_id):
     try:
         data = get_json()
 
-        # Service top-up saat ini menggunakan kategori kas
-        # "Deposit Mitra Shopee". Batasi agar provider lain tidak
-        # salah tercatat ke kategori tersebut.
         provider = get_provider_account(provider_account_id)
 
         if not provider:
@@ -1159,15 +1156,25 @@ def dashboard():
 
 
 # ============================================================
-# LAPORAN BULANAN
+# LAPORAN BULANAN + REKAP PER KATEGORI
 # ============================================================
 
 @app.get("/api/reports/monthly")
 @login_required
 def monthly_report():
     try:
-        year = int(request.args.get("year", datetime.now(JAKARTA).year))
-        month = int(request.args.get("month", datetime.now(JAKARTA).month))
+        year = int(
+            request.args.get(
+                "year",
+                datetime.now(JAKARTA).year
+            )
+        )
+        month = int(
+            request.args.get(
+                "month",
+                datetime.now(JAKARTA).month
+            )
+        )
 
         if not 1 <= month <= 12:
             return failure("Bulan tidak valid.")
@@ -1184,6 +1191,7 @@ def monthly_report():
 
         end_date = next_month - timedelta(days=1)
 
+        # Saldo awal dari saldo pembukaan terakhir sebelum periode.
         opening = fetch_one("""
             SELECT period_start, amount
             FROM opening_balances
@@ -1199,6 +1207,7 @@ def monthly_report():
             base_date = date(1900, 1, 1)
             opening_amount = Decimal("0")
 
+        # Menghitung transaksi sebelum bulan laporan.
         previous = fetch_one("""
             SELECT
                 COALESCE(
@@ -1225,6 +1234,7 @@ def monthly_report():
             opening_amount + previous_income - previous_expense
         )
 
+        # Rincian transaksi buku kas pada periode.
         rows = fetch_all("""
             SELECT
                 t.id,
@@ -1239,7 +1249,10 @@ def monthly_report():
             LEFT JOIN categories c ON c.id = t.category_id
             WHERE t.transaction_date >= %s
               AND t.transaction_date < %s
-            ORDER BY t.transaction_date ASC, t.created_at ASC
+            ORDER BY
+                t.transaction_date ASC,
+                t.created_at ASC,
+                t.id ASC
         """, (start_date, next_month))
 
         income_total = Decimal("0")
@@ -1247,10 +1260,29 @@ def monthly_report():
         running_balance = balance_before_month
         ledger = []
 
+        # Mengelompokkan transaksi berdasarkan kategori.
+        category_map = {}
+
         for row in rows:
             amount = Decimal(str(row["amount"]))
+            transaction_type = row["transaction_type"]
 
-            if row["transaction_type"] == "income":
+            category_name = (
+                row["category_name"] or "Tanpa kategori"
+            )
+
+            if category_name not in category_map:
+                category_map[category_name] = {
+                    "category_name": category_name,
+                    "transaction_type": transaction_type,
+                    "transaction_count": 0,
+                    "total_amount": Decimal("0")
+                }
+
+            category_map[category_name]["transaction_count"] += 1
+            category_map[category_name]["total_amount"] += amount
+
+            if transaction_type == "income":
                 income_total += amount
                 running_balance += amount
             else:
@@ -1261,17 +1293,54 @@ def monthly_report():
             item["running_balance"] = str(running_balance)
             ledger.append(item)
 
+        category_summary = []
+
+        for item in category_map.values():
+            category_summary.append({
+                "category_name": item["category_name"],
+                "transaction_type": item["transaction_type"],
+                "transaction_count": item["transaction_count"],
+                "total_amount": str(item["total_amount"])
+            })
+
+        category_summary.sort(
+            key=lambda x: (
+                x["transaction_type"],
+                x["category_name"].lower()
+            )
+        )
+
+        income_categories = [
+            item for item in category_summary
+            if item["transaction_type"] == "income"
+        ]
+
+        expense_categories = [
+            item for item in category_summary
+            if item["transaction_type"] == "expense"
+        ]
+
+        closing_balance = (
+            balance_before_month
+            + income_total
+            - expense_total
+        )
+
         return success({
             "year": year,
             "month": month,
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),
+
             "opening_balance": str(balance_before_month),
             "total_income": str(income_total),
             "total_expense": str(expense_total),
-            "closing_balance": str(
-                balance_before_month + income_total - expense_total
-            ),
+            "closing_balance": str(closing_balance),
+
+            "category_summary": category_summary,
+            "income_categories": income_categories,
+            "expense_categories": expense_categories,
+
             "transactions": ledger
         })
 
