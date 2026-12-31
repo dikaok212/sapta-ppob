@@ -34,7 +34,6 @@ const dateFmt = d =>
       )
     : "—";
 
-// Menggunakan tanggal lokal perangkat, bukan UTC.
 const today = () => {
   const d = new Date();
   const y = d.getFullYear();
@@ -597,6 +596,111 @@ async function loadCategories() {
 }
 
 // ============================================================
+// REKAP KATEGORI LAPORAN
+// ============================================================
+
+function renderCategoryTable(rows, type) {
+  if (!Array.isArray(rows) || !rows.length) {
+    return '<div class="empty-state">Belum ada transaksi kategori ini.</div>';
+  }
+
+  const total = rows.reduce(
+    (sum, item) => sum + Number(item.total || 0),
+    0
+  );
+
+  return `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Kategori</th>
+          <th style="text-align:center">Jumlah transaksi</th>
+          <th style="text-align:right">Total nominal</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(item => `
+          <tr>
+            <td><b>${esc(item.category_name || "Tanpa kategori")}</b></td>
+            <td style="text-align:center">
+              ${Number(item.transaction_count || 0)}
+            </td>
+            <td
+              class="${type === "income" ? "amount-income" : "amount-expense"}"
+              style="text-align:right"
+            >
+              ${money(item.total)}
+            </td>
+          </tr>
+        `).join("")}
+        <tr>
+          <td colspan="2"><b>Total ${type === "income" ? "pemasukan" : "pengeluaran"}</b></td>
+          <td style="text-align:right">
+            <b>${money(total)}</b>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+function renderCategorySummary(report) {
+  // Buat wadah rekap otomatis jika belum tersedia di HTML.
+  let container = $("#report-category-summary");
+
+  if (!container) {
+    container = document.createElement("div");
+    container.id = "report-category-summary";
+    container.className = "report-category-summary";
+
+    const reportTable = $("#report-table");
+
+    if (reportTable?.parentElement) {
+      reportTable.parentElement.insertBefore(
+        container,
+        reportTable
+      );
+    }
+  }
+
+  const incomeRows = report.income_categories || [];
+  const expenseRows = report.expense_categories || [];
+
+  container.innerHTML = `
+    <div style="
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));
+      gap:16px;
+      margin:18px 0;
+    ">
+      <section class="panel" style="min-width:0">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">INCOME SUMMARY</span>
+            <h3>Rekap pemasukan per kategori</h3>
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${renderCategoryTable(incomeRows, "income")}
+        </div>
+      </section>
+
+      <section class="panel" style="min-width:0">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">EXPENSE SUMMARY</span>
+            <h3>Rekap pengeluaran per kategori</h3>
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${renderCategoryTable(expenseRows, "expense")}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+// ============================================================
 // LAPORAN BULANAN
 // ============================================================
 
@@ -653,6 +757,10 @@ async function loadReport() {
       </article>
     `).join("");
 
+    // Tampilkan rekap per kategori.
+    renderCategorySummary(r);
+
+    // Tampilkan rincian transaksi satu per satu.
     $("#report-table").innerHTML = r.transactions.length
       ? `
         <table class="data-table">
@@ -746,6 +854,7 @@ function field(
         value="${esc(value)}"
         ${opts.required === false ? "" : "required"}
         ${opts.min !== undefined ? `min="${opts.min}"` : ""}
+        ${opts.max !== undefined ? `max="${opts.max}"` : ""}
         ${opts.step ? `step="${opts.step}"` : ""}
         placeholder="${esc(opts.placeholder || "")}"
       >
@@ -908,7 +1017,6 @@ function transactionModal(type) {
     }
   );
 
-  // Perbaikan: kategori mengikuti jenis transaksi yang dipilih.
   const typeSelect = $(
     "#modal-fields select[name=transaction_type]"
   );
