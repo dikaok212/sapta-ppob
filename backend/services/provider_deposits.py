@@ -321,3 +321,80 @@ def record_provider_topup(provider_account_id: str, data: dict) -> dict:
     result["cash_transaction_type"] = "expense"
     result["cash_category_name"] = category["name"]
     return result
+
+
+
+def delete_provider_topup(provider_account_id: str, entry_id: str) -> dict:
+    """Delete a top-up together with its linked cashbook expense atomically."""
+    account_id = _uuid(provider_account_id, "ID akun provider")
+    ledger_id = _uuid(entry_id, "ID mutasi provider")
+
+    with get_db() as conn:
+        account = conn.execute(
+            """SELECT id FROM provider_accounts WHERE id = %s FOR UPDATE""",
+            (account_id,),
+        ).fetchone()
+        if not account:
+            raise ProviderDepositError("Akun provider tidak ditemukan.")
+
+        entry = conn.execute(
+            """
+            SELECT id, entry_type, cash_transaction_id
+            FROM provider_deposit_entries
+            WHERE id = %s AND provider_account_id = %s
+            FOR UPDATE
+            """,
+            (ledger_id, account_id),
+        ).fetchone()
+        if not entry:
+            raise ProviderDepositError("Mutasi provider tidak ditemukan.")
+        if entry["entry_type"] != "deposit" or not entry["cash_transaction_id"]:
+            raise ProviderDepositError(
+                "Hanya top-up yang memiliki transaksi kas terkait yang dapat dihapus."
+            )
+
+        cash = conn.execute(
+            """
+            SELECT t.id, t.transaction_type, c.name AS category_name
+            FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.id = %s
+            FOR UPDATE OF t
+            """,
+            (entry["cash_transaction_id"],),
+        ).fetchone()
+        if not cash:
+            raise ProviderDepositError(
+                "Transaksi pengeluaran kas terkait tidak ditemukan. Tidak ada data yang dihapus."
+            )
+        if cash["transaction_type"] != "expense" or cash["category_name"] != "Deposit Mitra Shopee":
+            raise ProviderDepositError(
+                "Transaksi kas terkait tidak cocok dengan catatan top-up. Penghapusan dibatalkan."
+            )
+
+        protected = conn.execute(
+            """
+            SELECT id FROM fund_advances
+            WHERE initial_transaction_id = %s
+            LIMIT 1
+            """,
+            (entry["cash_transaction_id"],),
+        ).fetchone()
+        if protected:
+            raise ProviderDepositError(
+                "Transaksi kas terkait digunakan sebagai sumber talangan dan tidak dapat dihapus."
+            )
+
+        conn.execute(
+            "DELETE FROM provider_deposit_entries WHERE id = %s",
+            (ledger_id,),
+        )
+        conn.execute(
+            "DELETE FROM transactions WHERE id = %s",
+            (entry["cash_transaction_id"],),
+        )
+
+    return {
+        "provider_entry_id": ledger_id,
+        "cash_transaction_id": str(entry["cash_transaction_id"]),
+    }
