@@ -1358,22 +1358,21 @@ def monthly_report():
 @app.get("/api/reports/monthly/export.xlsx")
 @login_required
 def export_monthly_report_excel():
-    """Ekspor laporan bulanan ke Excel: ringkasan, kategori, dan buku kas."""
+    """Ekspor laporan bulanan sesuai format resmi laporan keuangan BUMDes."""
     try:
         year = int(request.args.get("year", datetime.now(JAKARTA).year))
         month = int(request.args.get("month", datetime.now(JAKARTA).month))
-
         if not 1 <= month <= 12:
             return failure("Bulan tidak valid.")
         if not 2000 <= year <= 2100:
             return failure("Tahun tidak valid.")
 
+        month_names = [
+            "JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
+            "JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER"
+        ]
         start_date = date(year, month, 1)
-        next_month = (
-            date(year + 1, 1, 1)
-            if month == 12 else date(year, month + 1, 1)
-        )
-        end_date = next_month - timedelta(days=1)
+        next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
 
         opening = fetch_one("""
             SELECT period_start, amount
@@ -1382,7 +1381,6 @@ def export_monthly_report_excel():
             ORDER BY period_start DESC
             LIMIT 1
         """, (start_date,))
-
         if opening:
             base_date = opening["period_start"]
             opening_amount = Decimal(str(opening["amount"]))
@@ -1397,7 +1395,6 @@ def export_monthly_report_excel():
             FROM transactions
             WHERE transaction_date >= %s AND transaction_date < %s
         """, (base_date, start_date))
-
         opening_balance = (
             opening_amount
             + Decimal(str(previous["income"]))
@@ -1406,7 +1403,6 @@ def export_monthly_report_excel():
 
         rows = fetch_all("""
             SELECT
-                t.id,
                 t.transaction_date,
                 t.transaction_type,
                 t.description,
@@ -1420,155 +1416,163 @@ def export_monthly_report_excel():
             ORDER BY t.transaction_date ASC, t.created_at ASC, t.id ASC
         """, (start_date, next_month))
 
-        income_total = Decimal("0")
-        expense_total = Decimal("0")
-        running_balance = opening_balance
-        category_map = {}
-        ledger = []
-
-        for row in rows:
-            amount = Decimal(str(row["amount"]))
-            tx_type = row["transaction_type"]
-            category_name = row["category_name"] or "Tanpa kategori"
-
-            key = (tx_type, category_name)
-            if key not in category_map:
-                category_map[key] = {"count": 0, "total": Decimal("0")}
-            category_map[key]["count"] += 1
-            category_map[key]["total"] += amount
-
-            if tx_type == "income":
-                income_total += amount
-                running_balance += amount
-            else:
-                expense_total += amount
-                running_balance -= amount
-
-            ledger.append({
-                "date": row["transaction_date"],
-                "type": "Pemasukan" if tx_type == "income" else "Pengeluaran",
-                "category": category_name,
-                "description": row["description"],
-                "reference": row["reference_number"] or "",
-                "notes": row["notes"] or "",
-                "amount": amount,
-                "balance": running_balance,
-            })
-
-        closing_balance = opening_balance + income_total - expense_total
-
         wb = Workbook()
         ws = wb.active
-        ws.title = "Ringkasan"
-        category_ws = wb.create_sheet("Rekap Kategori")
-        ledger_ws = wb.create_sheet("Buku Kas")
-
+        ws.title = month_names[month - 1].title()
         navy = "17365D"
-        blue = "D9EAF7"
-        green = "E2F0D9"
-        red = "FCE4D6"
+        light_blue = "D9EAF7"
         white = "FFFFFF"
-        thin_gray = Side(style="thin", color="D9E1F2")
-        currency_fmt = '"Rp" #,##0.00;[Red]-"Rp" #,##0.00'
+        gray = "D9E1F2"
+        thin = Side(style="thin", color=gray)
+        money_fmt = '"Rp" #,##0;[Red]-"Rp" #,##0'
 
-        def style_header(sheet, row_num=1):
-            for cell in sheet[row_num]:
-                cell.font = Font(bold=True, color=white)
-                cell.fill = PatternFill("solid", fgColor=navy)
-                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                cell.border = Border(bottom=thin_gray)
-            sheet.row_dimensions[row_num].height = 28
-
-        def fit_columns(sheet, max_width=42):
-            for column in sheet.columns:
-                letter = get_column_letter(column[0].column)
-                longest = max((len(str(cell.value)) if cell.value is not None else 0) for cell in column)
-                sheet.column_dimensions[letter].width = min(max(longest + 3, 13), max_width)
-
-        ws.append(["LAPORAN KEUANGAN BUMDes SAPTA UTAMA"])
-        ws.merge_cells("A1:B1")
-        ws["A1"].font = Font(bold=True, size=14, color=white)
-        ws["A1"].fill = PatternFill("solid", fgColor=navy)
-        ws["A1"].alignment = Alignment(horizontal="center")
-        ws.append(["Periode", start_date.strftime("%B %Y")])
-        ws.append(["Tanggal laporan", f"{start_date.isoformat()} s.d. {end_date.isoformat()}"])
-        ws.append([])
-        ws.append(["Keterangan", "Jumlah"])
-        style_header(ws, 5)
-        summary_rows = [
-            ("Saldo awal periode", opening_balance),
-            ("Total pemasukan", income_total),
-            ("Total pengeluaran", expense_total),
-            ("Saldo akhir periode", closing_balance),
-            ("Jumlah transaksi", len(ledger)),
+        # Judul dan identitas laporan sesuai format resmi BUMDes.
+        title_rows = [
+            (1, "LAPORAN KEUANGAN BUMDESA SAPTA UTAMA"),
+            (2, "DESA MOJOPITU KECAMATAN SLAHUNG"),
+            (3, f"TAHUN {year}"),
+            (4, f"BULAN {month_names[month - 1]}"),
         ]
-        for label, value in summary_rows:
-            ws.append([label, float(value) if isinstance(value, Decimal) else value])
-        for row_num in (6, 7, 8, 9):
-            ws.cell(row_num, 2).number_format = currency_fmt
-        for row_num in (6, 9):
-            ws.cell(row_num, 1).font = Font(bold=True)
-            ws.cell(row_num, 2).font = Font(bold=True)
-            ws.cell(row_num, 1).fill = PatternFill("solid", fgColor=green)
-            ws.cell(row_num, 2).fill = PatternFill("solid", fgColor=green)
-        ws.freeze_panes = "A6"
-        fit_columns(ws)
+        for row_num, title_text in title_rows:
+            ws.merge_cells(start_row=row_num, start_column=2, end_row=row_num, end_column=7)
+            cell = ws.cell(row_num, 2, title_text)
+            cell.font = Font(name="Arial", bold=True, size=14 if row_num == 1 else 11, color=white)
+            cell.fill = PatternFill("solid", fgColor=navy)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[row_num].height = 24 if row_num == 1 else 20
+            for col in range(2, 8):
+                ws.cell(row_num, col).fill = PatternFill("solid", fgColor=navy)
 
-        category_ws.append(["Jenis Transaksi", "Kategori", "Jumlah Transaksi", "Total"])
-        for (tx_type, category_name), item in sorted(category_map.items(), key=lambda x: (x[0][0], x[0][1].lower())):
-            category_ws.append([
-                "Pemasukan" if tx_type == "income" else "Pengeluaran",
-                category_name,
-                item["count"],
-                float(item["total"]),
-            ])
-        style_header(category_ws)
-        for row_num in range(2, category_ws.max_row + 1):
-            category_ws.cell(row_num, 4).number_format = currency_fmt
-            if category_ws.cell(row_num, 1).value == "Pengeluaran":
-                category_ws.cell(row_num, 1).fill = PatternFill("solid", fgColor=red)
-            else:
-                category_ws.cell(row_num, 1).fill = PatternFill("solid", fgColor=green)
-        category_ws.freeze_panes = "A2"
-        category_ws.auto_filter.ref = category_ws.dimensions
-        fit_columns(category_ws)
+        headers = [
+            ("NO", 2), ("TANGGAL", 3), ("URAIAN", 4),
+            ("PENERIMAAN (Rp)", 5), ("PENGELUARAN (Rp)", 6),
+            ("SALDO ANGGARAN (Rp)", 7)
+        ]
+        for label, col in headers:
+            ws.merge_cells(start_row=5, start_column=col, end_row=7, end_column=col)
+            cell = ws.cell(5, col, label)
+            cell.font = Font(bold=True, color=white)
+            cell.fill = PatternFill("solid", fgColor=navy)
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            for r in range(5, 8):
+                ws.cell(r, col).fill = PatternFill("solid", fgColor=navy)
+                ws.cell(r, col).border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-        ledger_ws.append([
-            "No", "Tanggal", "Jenis", "Kategori", "Keterangan",
-            "Nomor Referensi", "Catatan", "Nominal", "Saldo Berjalan"
-        ])
-        for index, item in enumerate(ledger, start=1):
-            ledger_ws.append([
-                index, item["date"], item["type"], item["category"],
-                item["description"], item["reference"], item["notes"],
-                float(item["amount"]), float(item["balance"]),
-            ])
-        style_header(ledger_ws)
-        for row_num in range(2, ledger_ws.max_row + 1):
-            ledger_ws.cell(row_num, 2).number_format = "dd/mm/yyyy"
-            ledger_ws.cell(row_num, 8).number_format = currency_fmt
-            ledger_ws.cell(row_num, 9).number_format = currency_fmt
-            if ledger_ws.cell(row_num, 3).value == "Pengeluaran":
-                ledger_ws.cell(row_num, 3).font = Font(color="C00000")
-            else:
-                ledger_ws.cell(row_num, 3).font = Font(color="008000")
-        ledger_ws.freeze_panes = "A2"
-        ledger_ws.auto_filter.ref = ledger_ws.dimensions
-        fit_columns(ledger_ws)
-        ledger_ws.column_dimensions["E"].width = 38
-        ledger_ws.column_dimensions["G"].width = 32
+        for col, label in enumerate(["a", "b", "c", "d", "e", "f"], start=2):
+            cell = ws.cell(8, col, label)
+            cell.font = Font(italic=True, color="666666")
+            cell.alignment = Alignment(horizontal="center")
+            cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        # Baris saldo awal menjadi dasar saldo berjalan bulan laporan.
+        row_num = 10
+        running_balance = opening_balance
+        ws.cell(row_num, 3, start_date)
+        ws.cell(row_num, 4, "Saldo awal bulan")
+        ws.cell(row_num, 5, float(opening_balance))
+        ws.cell(row_num, 7, float(opening_balance))
+        ws.cell(row_num, 3).number_format = "dd/mm/yyyy"
+        row_num += 1
+
+        income_total = Decimal("0")
+        expense_total = Decimal("0")
+        for index, item in enumerate(rows, start=1):
+            amount = Decimal(str(item["amount"]))
+            income = amount if item["transaction_type"] == "income" else Decimal("0")
+            expense = amount if item["transaction_type"] == "expense" else Decimal("0")
+            income_total += income
+            expense_total += expense
+            running_balance += income - expense
+
+            ws.cell(row_num, 2, index)
+            ws.cell(row_num, 3, item["transaction_date"])
+            description = item["description"] or ""
+            if item["category_name"]:
+                description += f" ({item['category_name']})"
+            if item["reference_number"]:
+                description += f" | Ref: {item['reference_number']}"
+            if item["notes"]:
+                description += f" | {item['notes']}"
+            ws.cell(row_num, 4, description)
+            if income:
+                ws.cell(row_num, 5, float(income))
+            if expense:
+                ws.cell(row_num, 6, float(expense))
+            ws.cell(row_num, 7, float(running_balance))
+            ws.cell(row_num, 3).number_format = "dd/mm/yyyy"
+            row_num += 1
+
+        total_row = row_num
+        ws.cell(total_row, 4, "JUMLAH")
+        ws.cell(total_row, 5, float(income_total))
+        ws.cell(total_row, 6, float(expense_total))
+        ws.cell(total_row, 7, float(running_balance))
+        for col in range(2, 8):
+            cell = ws.cell(total_row, col)
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill("solid", fgColor=light_blue)
+            cell.border = Border(top=Side(style="medium", color=navy), bottom=thin)
+        row_num += 3
+
+        ws.merge_cells(start_row=row_num, start_column=5, end_row=row_num, end_column=7)
+        ws.cell(row_num, 5, f"Mojopitu, {datetime.now(JAKARTA).strftime('%d-%m-%Y')}")
+        ws.cell(row_num, 5).alignment = Alignment(horizontal="center")
+        row_num += 1
+        ws.merge_cells(start_row=row_num, start_column=2, end_row=row_num, end_column=4)
+        ws.merge_cells(start_row=row_num, start_column=5, end_row=row_num, end_column=7)
+        ws.cell(row_num, 2, "Direktur BUMDes")
+        ws.cell(row_num, 5, "Bendahara BUMDes")
+        ws.cell(row_num, 2).alignment = Alignment(horizontal="center")
+        ws.cell(row_num, 5).alignment = Alignment(horizontal="center")
+        row_num += 4
+        ws.merge_cells(start_row=row_num, start_column=2, end_row=row_num, end_column=4)
+        ws.merge_cells(start_row=row_num, start_column=5, end_row=row_num, end_column=7)
+        ws.cell(row_num, 2, "(............................)")
+        ws.cell(row_num, 5, "(............................)")
+        ws.cell(row_num, 2).alignment = Alignment(horizontal="center")
+        ws.cell(row_num, 5).alignment = Alignment(horizontal="center")
+
+        for col, width in {"B": 5, "C": 16, "D": 43, "E": 19, "F": 19, "G": 21}.items():
+            ws.column_dimensions[col].width = width
+        for row in ws.iter_rows(min_row=8, max_row=row_num, min_col=2, max_col=7):
+            for cell in row:
+                cell.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                if cell.column in (5, 6, 7) and cell.row >= 10:
+                    cell.number_format = money_fmt
+                if cell.column in (2, 3):
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                elif cell.column in (5, 6, 7):
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                elif cell.column == 4:
+                    cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+        ws.freeze_panes = "B10"
+        ws.sheet_view.showGridLines = False
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_margins.left = 0.25
+        ws.page_margins.right = 0.25
+        ws.page_margins.top = 0.5
+        ws.page_margins.bottom = 0.5
+        ws.print_title_rows = "1:8"
+        ws.print_area = f"B1:G{row_num}"
+        ws.oddFooter.center.text = "BUMDesa Sapta Utama Mojopitu"
+        ws.oddFooter.right.text = "Halaman &P dari &N"
 
         output = BytesIO()
         wb.save(output)
         output.seek(0)
-        filename = f"laporan_sapta_ppob_{year}_{month:02d}.xlsx"
+        filename = f"laporan_bumdes_sapta_utama_{year}_{month:02d}.xlsx"
         return send_file(
             output,
             as_attachment=True,
             download_name=filename,
-            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
-
     except ValueError:
         return failure("Parameter laporan tidak valid.")
     except Exception:
