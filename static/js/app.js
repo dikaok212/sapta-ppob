@@ -1572,10 +1572,74 @@ $("#load-report").addEventListener(
   loadReport
 );
 
-$("#print-report").addEventListener(
-  "click",
-  () => window.print()
-);
+async function exportMonthlyExcel() {
+  const button = $("#print-report");
+  const year = $("#report-year").value;
+  const month = $("#report-month").value;
+
+  if (!year || !month) {
+    toast("Pilih bulan dan tahun laporan terlebih dahulu.", "error");
+    return;
+  }
+
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "Menyiapkan Excel...";
+
+  try {
+    const response = await fetch(
+      `/api/reports/monthly/export.xlsx?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`,
+      {
+        method: "GET",
+        credentials: "same-origin"
+      }
+    );
+
+    if (response.status === 401) {
+      showLogin();
+      throw new Error("Sesi berakhir. Silakan login kembali.");
+    }
+
+    if (!response.ok) {
+      let message = "Gagal mengunduh laporan Excel.";
+      try {
+        const data = await response.json();
+        if (data.message) message = data.message;
+      } catch {}
+      throw new Error(message);
+    }
+
+    const blob = await response.blob();
+    if (!blob.size) {
+      throw new Error("File Excel yang diterima kosong.");
+    }
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const selectedMonth = $("#report-month").selectedOptions[0];
+    const monthName = selectedMonth
+      ? selectedMonth.textContent.trim().toLowerCase()
+      : `bulan-${month}`;
+
+    link.href = url;
+    link.download = `Laporan_SAPTA_PPOB_${monthName}_${year}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    // Beri waktu browser memulai unduhan sebelum URL dibersihkan.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    toast("Laporan Excel berhasil diunduh.");
+  } catch (error) {
+    toast(error.message || "Ekspor Excel gagal.", "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+}
+
+$("#print-report").addEventListener("click", exportMonthlyExcel);
 
 // ============================================================
 // PWA INSTALLATION
