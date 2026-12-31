@@ -27,6 +27,7 @@ from backend.services.provider_deposits import (
     list_provider_entries,
     record_provider_entry,
     record_provider_topup,
+    delete_provider_topup,
 )
 
 
@@ -388,6 +389,53 @@ def create_category():
     except Exception:
         app.logger.exception("Gagal membuat kategori.")
         return failure("Gagal menyimpan kategori.", 500)
+
+
+@app.delete("/api/categories/<category_id>")
+@login_required
+@csrf_required
+def delete_category(category_id):
+    try:
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id, name, is_system
+                    FROM categories
+                    WHERE id = %s
+                    FOR UPDATE
+                """, (category_id,))
+                category = cur.fetchone()
+                if not category:
+                    return failure("Kategori tidak ditemukan.", 404)
+                if category["is_system"]:
+                    return failure("Kategori sistem tidak dapat dihapus.")
+
+                cur.execute("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM transactions WHERE category_id = %s
+                    ) AS is_used
+                """, (category_id,))
+                used = cur.fetchone()["is_used"]
+
+                if used:
+                    cur.execute(
+                        "UPDATE categories SET is_active = FALSE WHERE id = %s",
+                        (category_id,)
+                    )
+                    action = "deactivated"
+                    message = (
+                        "Kategori sudah digunakan dalam transaksi. "
+                        "Kategori dinonaktifkan agar riwayat tetap aman."
+                    )
+                else:
+                    cur.execute("DELETE FROM categories WHERE id = %s", (category_id,))
+                    action = "deleted"
+                    message = "Kategori yang belum digunakan berhasil dihapus permanen."
+
+        return success({"action": action}, message)
+    except Exception:
+        app.logger.exception("Gagal menghapus kategori.")
+        return failure("Kategori gagal dihapus.", 500)
 
 
 # ============================================================
@@ -1075,6 +1123,23 @@ def provider_topup(provider_account_id):
     except Exception:
         app.logger.exception("Gagal mencatat top-up provider.")
         return failure("Top-up provider gagal dicatat.", 500)
+
+
+@app.delete("/api/providers/<provider_account_id>/entries/<entry_id>")
+@login_required
+@csrf_required
+def provider_topup_delete(provider_account_id, entry_id):
+    try:
+        result = delete_provider_topup(provider_account_id, entry_id)
+        return success(
+            json_safe(result),
+            "Top-up dan transaksi pengeluaran kas terkait berhasil dihapus."
+        )
+    except (ProviderDepositError, ValueError) as exc:
+        return failure(str(exc), 400)
+    except Exception:
+        app.logger.exception("Gagal menghapus top-up provider.")
+        return failure("Top-up provider gagal dihapus.", 500)
 
 
 # ============================================================
