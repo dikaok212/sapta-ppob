@@ -318,6 +318,11 @@ function txRows(rows, compact = false) {
                   ? `<br><small>${esc(r.reference_number)}</small>`
                   : ""
               }
+              ${
+                r.provider_cost !== null && r.provider_cost !== undefined
+                  ? `<br><small>Biaya Mitra Shopee: ${money(r.provider_cost)} · Laba: ${money(Number(r.amount) - Number(r.provider_cost))}</small>`
+                  : ""
+              }
             </td>
             <td>${esc(r.category_name || "—")}</td>
             <td>
@@ -514,7 +519,6 @@ async function loadProviders() {
               <th>Keterangan</th>
               <th>Referensi</th>
               <th style="text-align:right">Nominal</th>
-              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -548,13 +552,6 @@ async function loadProviders() {
                     style="text-align:right"
                   >
                     ${plus ? "+" : "−"} ${money(x.amount)}
-                  </td>
-                  <td>
-                    ${
-                      x.entry_type === "deposit" && x.cash_transaction_id
-                        ? `<button class="row-action" data-delete-provider-entry="${esc(x.id)}">Hapus</button>`
-                        : "—"
-                    }
                   </td>
                 </tr>
               `;
@@ -593,11 +590,6 @@ async function loadCategories() {
               ></span>
               <span>${esc(x.name)}</span>
               <small>${x.is_system ? "Sistem" : "Kustom"}</small>
-              ${
-                !x.is_system
-                  ? `<button class="row-action" data-delete-category="${esc(x.id)}" data-category-name="${esc(x.name)}">Hapus</button>`
-                  : ""
-              }
             </div>
           `).join("")
         : '<div class="empty-state">Belum ada kategori.</div>';
@@ -931,6 +923,21 @@ function closeModal() {
 // FORM TRANSAKSI — DIPERBAIKI
 // ============================================================
 
+function updateProviderProfitPreview() {
+  const amountInput = $("#modal-fields input[name=amount]");
+  const costInput = $("#modal-fields input[name=provider_cost]");
+  const preview = $("#provider-profit-preview");
+  if (!amountInput || !costInput || !preview) return;
+
+  const amount = Number(amountInput.value);
+  const cost = Number(costInput.value);
+  if (amount > 0 && cost > 0) {
+    preview.textContent = `Perkiraan laba: ${money(amount - cost)} (pembayaran pelanggan dikurangi biaya provider).`;
+  } else {
+    preview.textContent = "Isi nominal pelanggan dan biaya provider untuk melihat laba.";
+  }
+}
+
 async function transactionModal(type) {
   // Ambil kategori terbaru setiap kali form transaksi dibuka.
   try {
@@ -1001,11 +1008,31 @@ async function transactionModal(type) {
 
     field(
       "amount",
-      "Nominal (Rp)",
+      "Nominal Buku Kas (Rp)",
       "number",
       "",
-      { step: "0.01", min: "0.01" }
+      {
+        step: "0.01",
+        min: "0.01",
+        hint: "Untuk penjualan PPOB, isi nominal yang dibayar pelanggan."
+      }
     ) +
+
+    `<div id="provider-fields" class="full" style="${type === "income" ? "" : "display:none"}">
+      ${field(
+        "provider_cost",
+        "Biaya provider Mitra Shopee (Rp) — opsional",
+        "number",
+        "",
+        {
+          step: "0.01",
+          min: "0.01",
+          required: false,
+          hint: "Isi hanya untuk penjualan PPOB. Saldo deposit berkurang sebesar biaya ini."
+        }
+      )}
+      <small id="provider-profit-preview" class="hint">Isi nominal pelanggan dan biaya provider untuk melihat laba.</small>
+    </div>` +
 
     field(
       "description",
@@ -1042,6 +1069,13 @@ async function transactionModal(type) {
         );
       }
 
+      if (d.provider_cost !== undefined && String(d.provider_cost).trim() === "") {
+        delete d.provider_cost;
+      }
+      if (d.provider_cost && d.transaction_type !== "income") {
+        throw new Error("Biaya provider hanya untuk transaksi pemasukan.");
+      }
+
       await request("/api/transactions", {
         method: "POST",
         body: JSON.stringify(d)
@@ -1056,6 +1090,12 @@ async function transactionModal(type) {
       }
     }
   );
+
+  const amountInput = $("#modal-fields input[name=amount]");
+  const providerCostInput = $("#modal-fields input[name=provider_cost]");
+  amountInput?.addEventListener("input", updateProviderProfitPreview);
+  providerCostInput?.addEventListener("input", updateProviderProfitPreview);
+  updateProviderProfitPreview();
 
   const typeSelect = $(
     "#modal-fields select[name=transaction_type]"
@@ -1077,6 +1117,16 @@ async function transactionModal(type) {
       : '<option value="">Belum ada kategori untuk jenis ini</option>';
 
     categorySelect.value = options[0]?.value || "";
+
+    const providerFields = $("#provider-fields");
+    const providerCostInput = $("#modal-fields input[name=provider_cost]");
+    if (providerFields) {
+      providerFields.style.display = typeSelect.value === "income" ? "" : "none";
+    }
+    if (providerCostInput && typeSelect.value !== "income") {
+      providerCostInput.value = "";
+    }
+    updateProviderProfitPreview();
 
     $("#modal-title").textContent =
       typeSelect.value === "income"
@@ -1525,53 +1575,6 @@ document.addEventListener("click", e => {
     return;
   }
 
-  const deleteProviderEntry = e.target.closest("[data-delete-provider-entry]");
-  if (deleteProviderEntry) {
-    const entryId = deleteProviderEntry.dataset.deleteProviderEntry;
-    if (!state.providerId) return;
-    if (confirm(
-      "Hapus catatan top-up ini? Transaksi pengeluaran kas yang terhubung juga akan dihapus. Tindakan ini tidak dapat dibatalkan."
-    )) {
-      request(
-        `/api/providers/${state.providerId}/entries/${entryId}`,
-        { method: "DELETE", body: "{}" }
-      )
-        .then(async () => {
-          toast("Top-up dan pengeluaran kas terkait berhasil dihapus.");
-          await refreshAll();
-          await loadProviders();
-          await loadTransactions(true);
-        })
-        .catch(x => toast(x.message, "error"));
-    }
-    return;
-  }
-
-  const deleteCategory = e.target.closest("[data-delete-category]");
-  if (deleteCategory) {
-    const categoryId = deleteCategory.dataset.deleteCategory;
-    const categoryName = deleteCategory.dataset.categoryName || "kategori ini";
-    if (confirm(
-      `Hapus kategori "${categoryName}"? Jika sudah dipakai transaksi, kategori hanya dinonaktifkan agar riwayat tetap aman.`
-    )) {
-      request(`/api/categories/${categoryId}`, {
-        method: "DELETE",
-        body: "{}"
-      })
-        .then(async result => {
-          toast(
-            result?.action === "deactivated"
-              ? "Kategori dinonaktifkan; riwayat transaksi tetap tersimpan."
-              : "Kategori berhasil dihapus permanen."
-          );
-          await refreshAll();
-          await loadCategories();
-        })
-        .catch(x => toast(x.message, "error"));
-    }
-    return;
-  }
-
   const del = e.target.closest("[data-delete-tx]");
 
   if (del) {
@@ -1632,74 +1635,10 @@ $("#load-report").addEventListener(
   loadReport
 );
 
-async function exportMonthlyExcel() {
-  const button = $("#print-report");
-  const year = $("#report-year").value;
-  const month = $("#report-month").value;
-
-  if (!year || !month) {
-    toast("Pilih bulan dan tahun laporan terlebih dahulu.", "error");
-    return;
-  }
-
-  const originalText = button.textContent;
-  button.disabled = true;
-  button.textContent = "Menyiapkan Excel...";
-
-  try {
-    const response = await fetch(
-      `/api/reports/monthly/export.xlsx?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`,
-      {
-        method: "GET",
-        credentials: "same-origin"
-      }
-    );
-
-    if (response.status === 401) {
-      showLogin();
-      throw new Error("Sesi berakhir. Silakan login kembali.");
-    }
-
-    if (!response.ok) {
-      let message = "Gagal mengunduh laporan Excel.";
-      try {
-        const data = await response.json();
-        if (data.message) message = data.message;
-      } catch {}
-      throw new Error(message);
-    }
-
-    const blob = await response.blob();
-    if (!blob.size) {
-      throw new Error("File Excel yang diterima kosong.");
-    }
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const selectedMonth = $("#report-month").selectedOptions[0];
-    const monthName = selectedMonth
-      ? selectedMonth.textContent.trim().toLowerCase()
-      : `bulan-${month}`;
-
-    link.href = url;
-    link.download = `Laporan_SAPTA_PPOB_${monthName}_${year}.xlsx`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    // Beri waktu browser memulai unduhan sebelum URL dibersihkan.
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-    toast("Laporan Excel berhasil diunduh.");
-  } catch (error) {
-    toast(error.message || "Ekspor Excel gagal.", "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = originalText;
-  }
-}
-
-$("#print-report").addEventListener("click", exportMonthlyExcel);
+$("#print-report").addEventListener(
+  "click",
+  () => window.print()
+);
 
 // ============================================================
 // PWA INSTALLATION
