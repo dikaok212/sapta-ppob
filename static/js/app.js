@@ -514,6 +514,7 @@ async function loadProviders() {
               <th>Keterangan</th>
               <th>Referensi</th>
               <th style="text-align:right">Nominal</th>
+              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -547,6 +548,13 @@ async function loadProviders() {
                     style="text-align:right"
                   >
                     ${plus ? "+" : "−"} ${money(x.amount)}
+                  </td>
+                  <td>
+                    ${
+                      x.entry_type === "deposit" && x.cash_transaction_id
+                        ? `<button class="row-action" data-delete-provider-entry="${esc(x.id)}">Hapus</button>`
+                        : "—"
+                    }
                   </td>
                 </tr>
               `;
@@ -585,6 +593,11 @@ async function loadCategories() {
               ></span>
               <span>${esc(x.name)}</span>
               <small>${x.is_system ? "Sistem" : "Kustom"}</small>
+              ${
+                !x.is_system
+                  ? `<button class="row-action" data-delete-category="${esc(x.id)}" data-category-name="${esc(x.name)}">Hapus</button>`
+                  : ""
+              }
             </div>
           `).join("")
         : '<div class="empty-state">Belum ada kategori.</div>';
@@ -1509,6 +1522,53 @@ document.addEventListener("click", e => {
       repay.dataset.remaining,
       repay.dataset.source
     );
+    return;
+  }
+
+  const deleteProviderEntry = e.target.closest("[data-delete-provider-entry]");
+  if (deleteProviderEntry) {
+    const entryId = deleteProviderEntry.dataset.deleteProviderEntry;
+    if (!state.providerId) return;
+    if (confirm(
+      "Hapus catatan top-up ini? Transaksi pengeluaran kas yang terhubung juga akan dihapus. Tindakan ini tidak dapat dibatalkan."
+    )) {
+      request(
+        `/api/providers/${state.providerId}/entries/${entryId}`,
+        { method: "DELETE", body: "{}" }
+      )
+        .then(async () => {
+          toast("Top-up dan pengeluaran kas terkait berhasil dihapus.");
+          await refreshAll();
+          await loadProviders();
+          await loadTransactions(true);
+        })
+        .catch(x => toast(x.message, "error"));
+    }
+    return;
+  }
+
+  const deleteCategory = e.target.closest("[data-delete-category]");
+  if (deleteCategory) {
+    const categoryId = deleteCategory.dataset.deleteCategory;
+    const categoryName = deleteCategory.dataset.categoryName || "kategori ini";
+    if (confirm(
+      `Hapus kategori "${categoryName}"? Jika sudah dipakai transaksi, kategori hanya dinonaktifkan agar riwayat tetap aman.`
+    )) {
+      request(`/api/categories/${categoryId}`, {
+        method: "DELETE",
+        body: "{}"
+      })
+        .then(async result => {
+          toast(
+            result?.action === "deactivated"
+              ? "Kategori dinonaktifkan; riwayat transaksi tetap tersimpan."
+              : "Kategori berhasil dihapus permanen."
+          );
+          await refreshAll();
+          await loadCategories();
+        })
+        .catch(x => toast(x.message, "error"));
+    }
     return;
   }
 
