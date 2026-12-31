@@ -20,13 +20,11 @@
           <span class="brand-mark">S</span>
           <span>SAPTA <b>PPOB</b></span>
         </div>
-
         <div class="login-copy">
           <span class="eyebrow">BUMDes SAPTA UTAMA · MOJOPITU</span>
           <h1>Keuangan yang<br><em>tertata,</em> keputusan<br>lebih terarah.</h1>
           <p>Pusat pencatatan kas, deposit provider, dan talangan unit PPOB dalam satu ruang kerja.</p>
         </div>
-
         <div class="login-foot">
           FINANCIAL MANAGEMENT SYSTEM <span>·</span> EST. 2026
         </div>
@@ -38,17 +36,14 @@
             <span class="brand-mark">S</span>
             <span>SAPTA <b>PPOB</b></span>
           </div>
-
           <span class="eyebrow">RUANG ADMINISTRATOR</span>
           <h2>Selamat datang.</h2>
           <p class="muted">Masuk untuk melanjutkan pengelolaan keuangan.</p>
-
           <form id="login-form">
             <label>
               Username
               <input id="login-username" autocomplete="username" required placeholder="Username admin">
             </label>
-
             <label>
               Password
               <div class="password-field">
@@ -56,14 +51,11 @@
                 <button type="button" class="reveal-password" id="toggle-password" aria-label="Tampilkan password">◉</button>
               </div>
             </label>
-
             <button class="btn btn-primary btn-wide" type="submit">
               Masuk ke dashboard <span>↗</span>
             </button>
-
             <p id="login-error" class="form-error" role="alert"></p>
           </form>
-
           <div class="login-security">
             <span class="secure-dot"></span>
             Koneksi terenkripsi · Akses administrator
@@ -78,9 +70,7 @@
           <span class="brand-mark">S</span>
           <span>SAPTA <b>PPOB</b><small>FINANCIAL DESK</small></span>
         </a>
-
         <div class="nav-caption">MENU UTAMA</div>
-
         <nav class="side-nav">
           <button data-page="dashboard" class="nav-item active">
             <span class="nav-icon">▦</span>Ringkasan
@@ -98,15 +88,12 @@
             <span class="nav-icon">▤</span>Laporan
           </button>
         </nav>
-
         <div class="nav-caption nav-caption-bottom">PENGELOLAAN</div>
-
         <nav class="side-nav">
           <button data-page="categories" class="nav-item">
             <span class="nav-icon">◫</span>Kategori
           </button>
         </nav>
-
         <div class="sidebar-bottom">
           <div class="connection-card">
             <span class="connection-light"></span>
@@ -115,7 +102,6 @@
               <small>Neon PostgreSQL</small>
             </div>
           </div>
-
           <div class="profile-row">
             <div class="avatar">AD</div>
             <div class="profile-text">
@@ -134,7 +120,6 @@
             <b>/</b>
             <strong id="page-crumb">Ringkasan</strong>
           </div>
-
           <div class="top-actions">
             <span class="today-label" id="today-label"></span>
             <button id="install-btn" class="btn btn-install hidden">＋ Pasang aplikasi</button>
@@ -144,7 +129,6 @@
         </header>
 
         <div class="page-wrap">
-
           <!-- DASHBOARD -->
           <section id="page-dashboard" class="page active">
             <div class="page-heading">
@@ -157,14 +141,12 @@
                 ＋ Catat transaksi
               </button>
             </div>
-
             <div class="hero-balance">
               <div class="hero-main">
                 <span class="hero-label">SALDO KAS BERJALAN <i class="live-dot"></i></span>
                 <div class="hero-amount" id="dash-balance">Rp0</div>
                 <div class="hero-meta">Posisi kas berdasarkan seluruh transaksi tercatat</div>
               </div>
-
               <div class="hero-side">
                 <div class="hero-side-label">PERIODE BERJALAN</div>
                 <strong id="dash-month">—</strong>
@@ -173,11 +155,9 @@
                 <div class="hero-side-label">PERUBAHAN BULAN INI</div>
                 <strong id="dash-net">Rp0</strong>
               </div>
-
               <div class="hero-orbit orbit-one"></div>
               <div class="hero-orbit orbit-two"></div>
             </div>
-
             <div class="metric-grid">
               <article class="metric-card">
                 <div class="metric-top">
@@ -188,7 +168,6 @@
                 <strong id="dash-income">Rp0</strong>
                 <small class="metric-foot positive">Arus masuk kas</small>
               </article>
-
               <article class="metric-card">
                 <div class="metric-top">
                   <span class="metric-icon expense-icon">↗</span>
@@ -198,7 +177,6 @@
                 <strong id="dash-expense">Rp0</strong>
                 <small class="metric-foot negative">Arus keluar kas</small>
               </article>
-
               <article class="metric-card">
                 <div class="metric-top">
                   <span class="metric-icon deposit-icon">◈</span>
@@ -208,7 +186,6 @@
                 <strong id="dash-provider">Rp0</strong>
                 <small class="metric-foot">Aset deposit terpisah dari kas</small>
               </article>
-
               <article class="metric-card">
                 <div class="metric-top">
                   <span class="metric-icon advance-icon">↗</span>
@@ -219,7 +196,6 @@
                 <small class="metric-foot">Kewajiban pengembalian</small>
               </article>
             </div>
-
             <div class="content-grid">
               <section class="panel recent-panel">
                 <div class="panel-heading">
@@ -233,7 +209,6 @@
                   <div class="empty-state">Memuat transaksi...</div>
                 </div>
               </section>
-
               <section class="panel quick-panel">
                 <div class="panel-heading">
                   <div>
@@ -242,25 +217,21 @@
                   </div>
                   <span class="quick-spark">✦</span>
                 </div>
-
                 <button class="quick-action" data-action="new-income">
                   <span class="quick-symbol q-income">↙</span>
                   <span><b>Pemasukan baru</b><small>Catat kas masuk</small></span>
                   <i>↗</i>
                 </button>
-
                 <button class="quick-action" data-action="new-expense">
                   <span class="quick-symbol q-expense">↗</span>
                   <span><b>Pengeluaran baru</b><small>Catat kas keluar</small></span>
                   <i>↗</i>
                 </button>
-
                 <button class="quick-action" data-page="advances">
                   <span class="quick-symbol q-advance">⌁</span>
                   <span><b>Kelola talangan</b><small>Pinjaman dan pengembalian</small></span>
                   <i>↗</i>
                 </button>
-
                 <button class="quick-action" data-page="providers">
                   <span class="quick-symbol q-provider">◈</span>
                   <span><b>Deposit provider</b><small>Saldo Mitra Shopee</small></span>
@@ -282,7 +253,6 @@
                 ＋ Catat transaksi
               </button>
             </div>
-
             <div class="toolbar panel">
               <div class="filter-group">
                 <label class="filter-label">
@@ -293,21 +263,17 @@
                     <option value="expense">Pengeluaran</option>
                   </select>
                 </label>
-
                 <label class="filter-label">
                   Dari tanggal
                   <input id="tx-start" type="date">
                 </label>
-
                 <label class="filter-label">
                   Sampai tanggal
                   <input id="tx-end" type="date">
                 </label>
               </div>
-
               <button class="btn btn-soft" id="apply-tx-filter">Terapkan filter</button>
             </div>
-
             <section class="panel">
               <div class="panel-heading">
                 <div>
@@ -316,7 +282,6 @@
                 </div>
                 <span class="record-count" id="tx-count">0 catatan</span>
               </div>
-
               <div id="transactions-table" class="table-wrap">
                 <div class="empty-state">Memuat data...</div>
               </div>
@@ -335,12 +300,10 @@
                 ＋ Catat talangan
               </button>
             </div>
-
             <div class="notice-strip">
               <span>ⓘ</span>
               <p>Talangan dicatat sebagai pemasukan kas saat diterima. Pengembalian dicatat sebagai pengeluaran dan mengurangi sisa kewajiban.</p>
             </div>
-
             <section class="panel">
               <div class="panel-heading">
                 <div>
@@ -349,7 +312,6 @@
                 </div>
                 <span class="record-count" id="advance-count">0 catatan</span>
               </div>
-
               <div id="advances-table" class="table-wrap">
                 <div class="empty-state">Memuat data...</div>
               </div>
@@ -368,7 +330,6 @@
                 ＋ Catat top-up
               </button>
             </div>
-
             <div class="provider-hero">
               <div>
                 <span class="hero-label">SALDO DEPOSIT MITRA SHOPEE</span>
@@ -377,12 +338,10 @@
               </div>
               <div class="provider-symbol">◈</div>
             </div>
-
             <div class="provider-actions">
               <button class="btn btn-soft" data-action="provider-usage">Catat penggunaan saldo</button>
               <button class="btn btn-outline" data-action="provider-adjustment">Penyesuaian saldo</button>
             </div>
-
             <section class="panel">
               <div class="panel-heading">
                 <div>
@@ -391,7 +350,6 @@
                 </div>
                 <span class="record-count" id="provider-count">0 mutasi</span>
               </div>
-
               <div id="provider-table" class="table-wrap">
                 <div class="empty-state">Memuat mutasi...</div>
               </div>
@@ -406,28 +364,23 @@
                 <h1>Laporan keuangan</h1>
                 <p>Rekap arus kas bulanan, kategori transaksi, dan saldo berjalan.</p>
               </div>
-
               <div class="report-controls">
                 <select id="report-month" aria-label="Pilih bulan"></select>
                 <select id="report-year" aria-label="Pilih tahun"></select>
                 <button class="btn btn-primary" id="load-report">Tampilkan</button>
               </div>
             </div>
-
             <div id="report-summary" class="metric-grid report-metrics"></div>
-
             <!-- Rekap kategori dibuat oleh app.js di sini -->
             <div id="report-category-summary"></div>
-
             <section class="panel">
               <div class="panel-heading">
                 <div>
                   <span class="eyebrow">MONTHLY CASH LEDGER</span>
                   <h3>Rincian transaksi periode</h3>
                 </div>
-                <button class="btn btn-soft" id="print-report">Cetak laporan</button>
+                <button class="btn btn-soft" id="print-report">↓ Ekspor Excel</button>
               </div>
-
               <div id="report-table" class="table-wrap">
                 <div class="empty-state">Pilih periode laporan.</div>
               </div>
@@ -446,7 +399,6 @@
                 ＋ Tambah kategori
               </button>
             </div>
-
             <div class="two-panels">
               <section class="panel">
                 <div class="panel-heading">
@@ -457,7 +409,6 @@
                 </div>
                 <div id="income-categories" class="category-list"></div>
               </section>
-
               <section class="panel">
                 <div class="panel-heading">
                   <div>
@@ -469,7 +420,6 @@
               </section>
             </div>
           </section>
-
         </div>
 
         <footer class="app-footer">
@@ -498,11 +448,9 @@
         </div>
         <button class="icon-btn" id="modal-close" aria-label="Tutup">×</button>
       </div>
-
       <form id="modal-form">
         <div id="modal-fields" class="modal-fields"></div>
         <p id="modal-error" class="form-error"></p>
-
         <div class="modal-actions">
           <button type="button" class="btn btn-outline" id="modal-cancel">Batal</button>
           <button type="submit" class="btn btn-primary" id="modal-submit">Simpan catatan</button>
@@ -510,9 +458,7 @@
       </form>
     </section>
   </div>
-
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
-
   <script src="/static/js/app.js" defer></script>
 </body>
 </html>
