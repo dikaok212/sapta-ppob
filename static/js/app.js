@@ -645,7 +645,6 @@ function renderCategoryTable(rows, type) {
 }
 
 function renderCategorySummary(report) {
-  // Buat wadah rekap otomatis jika belum tersedia di HTML.
   let container = $("#report-category-summary");
 
   if (!container) {
@@ -757,10 +756,8 @@ async function loadReport() {
       </article>
     `).join("");
 
-    // Tampilkan rekap per kategori.
     renderCategorySummary(r);
 
-    // Tampilkan rincian transaksi satu per satu.
     $("#report-table").innerHTML = r.transactions.length
       ? `
         <table class="data-table">
@@ -918,17 +915,30 @@ function closeModal() {
 }
 
 // ============================================================
-// FORM TRANSAKSI
+// FORM TRANSAKSI — DIPERBAIKI
 // ============================================================
 
-function transactionModal(type) {
+async function transactionModal(type) {
+  // Ambil kategori terbaru setiap kali form transaksi dibuka.
+  try {
+    state.categories = await request("/api/categories") || [];
+  } catch (error) {
+    toast("Gagal memuat kategori: " + error.message, "error");
+    return;
+  }
+
   const categoryOptions = selectedType =>
     state.categories
-      .filter(x => x.transaction_type === selectedType)
+      .filter(x =>
+        x.transaction_type === selectedType &&
+        x.is_active !== false
+      )
       .map(x => ({
         value: x.id,
         label: x.name
       }));
+
+  const initialOptions = categoryOptions(type);
 
   openModal(
     type === "income"
@@ -961,8 +971,19 @@ function transactionModal(type) {
       "category_id",
       "Kategori",
       "select",
-      "",
-      { options: categoryOptions(type) }
+      initialOptions[0]?.value || "",
+      {
+        options: initialOptions.length
+          ? initialOptions
+          : [{
+              value: "",
+              label: "Belum ada kategori untuk jenis ini"
+            }],
+        required: true,
+        hint: initialOptions.length
+          ? "Pilih kategori dari Master Kategori."
+          : "Tambahkan kategori terlebih dahulu melalui menu Kategori."
+      }
     ) +
 
     field(
@@ -1002,6 +1023,12 @@ function transactionModal(type) {
     "Simpan transaksi",
 
     async d => {
+      if (!d.category_id) {
+        throw new Error(
+          "Kategori belum tersedia. Tambahkan kategori terlebih dahulu."
+        );
+      }
+
       await request("/api/transactions", {
         method: "POST",
         body: JSON.stringify(d)
@@ -1028,11 +1055,13 @@ function transactionModal(type) {
   typeSelect.addEventListener("change", () => {
     const options = categoryOptions(typeSelect.value);
 
-    categorySelect.innerHTML = options.map(o => `
-      <option value="${esc(o.value)}">
-        ${esc(o.label)}
-      </option>
-    `).join("");
+    categorySelect.innerHTML = options.length
+      ? options.map(o => `
+          <option value="${esc(o.value)}">
+            ${esc(o.label)}
+          </option>
+        `).join("")
+      : '<option value="">Belum ada kategori untuk jenis ini</option>';
 
     categorySelect.value = options[0]?.value || "";
 
@@ -1040,6 +1069,16 @@ function transactionModal(type) {
       typeSelect.value === "income"
         ? "Catat pemasukan"
         : "Catat pengeluaran";
+
+    const hint = categorySelect
+      .closest(".field")
+      ?.querySelector(".hint");
+
+    if (hint) {
+      hint.textContent = options.length
+        ? "Pilih kategori dari Master Kategori."
+        : "Tambahkan kategori terlebih dahulu melalui menu Kategori.";
+    }
   });
 }
 
