@@ -1,16 +1,104 @@
-const CACHE_NAME = "sapta-ppob-shell-v1";
-const APP_SHELL = ["/", "/manifest.webmanifest", "/static/css/app.css", "/static/js/app.js", "/static/icons/icon-192.png", "/static/icons/icon-512.png"];
-self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));
+
+const CACHE_NAME = "sapta-ppob-shell-v2";
+
+const APP_SHELL = [
+  "/",
+  "/static/manifest.webmanifest",
+  "/static/css/app.css",
+  "/static/js/app.js",
+  "/static/icons/icon-192.png",
+  "/static/icons/icon-512.png"
+];
+
+// INSTALL: Simpan file utama aplikasi ke cache.
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then(async (cache) => {
+        await cache.addAll(APP_SHELL);
+      })
+      .then(() => self.skipWaiting())
+  );
 });
-self.addEventListener("activate", event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))).then(() => self.clients.claim()));
+
+// ACTIVATE: Hapus cache versi lama.
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((cacheNames) => {
+        return Promise.all(
+          cacheNames
+            .filter((cacheName) => cacheName !== CACHE_NAME)
+            .map((cacheName) => caches.delete(cacheName))
+        );
+      })
+      .then(() => self.clients.claim())
+  );
 });
-self.addEventListener("fetch", event => {
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || event.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
-  event.respondWith(fetch(event.request).then(response => {
-    if (response.ok) { const copy=response.clone(); caches.open(CACHE_NAME).then(cache=>cache.put(event.request,copy)); }
-    return response;
-  }).catch(() => caches.match(event.request).then(cached => cached || (event.request.mode === "navigate" ? caches.match("/") : Response.error()))));
+
+// FETCH: Strategi network-first untuk halaman dan aset.
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+
+  // Abaikan request selain GET.
+  if (request.method !== "GET") {
+    return;
+  }
+
+  // Abaikan request dari domain lain.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // API harus selalu mengambil data terbaru dari server.
+  // Jangan menyimpan respons API ke cache.
+  if (url.pathname.startsWith("/api/")) {
+    return;
+  }
+
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        // Hanya cache respons yang berhasil.
+        if (response && response.ok) {
+          const responseClone = response.clone();
+
+          caches.open(CACHE_NAME)
+            .then((cache) => cache.put(request, responseClone))
+            .catch(() => {});
+        }
+
+        return response;
+      })
+      .catch(async () => {
+        // Jika jaringan gagal, gunakan cache.
+        const cachedResponse = await caches.match(request);
+
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+
+        // Jika halaman navigasi tidak tersedia,
+        // coba tampilkan halaman utama dari cache.
+        if (request.mode === "navigate") {
+          const fallback = await caches.match("/");
+
+          if (fallback) {
+            return fallback;
+          }
+        }
+
+        return new Response(
+          "Koneksi internet tidak tersedia dan halaman belum tersimpan.",
+          {
+            status: 503,
+            statusText: "Offline",
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8"
+            }
+          }
+        );
+      })
+  );
 });
