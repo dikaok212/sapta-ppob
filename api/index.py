@@ -17,6 +17,7 @@ from backend.routes.frontend import frontend_bp
 
 from backend.services.advances import (
     AdvanceServiceError,
+    get_advance,
     delete_advance,
     delete_advance_repayment,
 )
@@ -221,7 +222,7 @@ def password_matches(stored_password, supplied_password):
 
 
 def login_required(func):
-    @wraps(func)
+@wraps(func)
     def wrapper(*args, **kwargs):
         if not session.get("authenticated"):
             return failure("Silakan login terlebih dahulu.", 401)
@@ -232,7 +233,7 @@ def login_required(func):
 
 
 def csrf_required(func):
-    @wraps(func)
+@wraps(func)
     def wrapper(*args, **kwargs):
         if not session.get("authenticated"):
             return failure("Sesi login tidak ditemukan.", 401)
@@ -338,19 +339,7 @@ def health():
 @app.get("/api/categories")
 @login_required
 def categories():
-    rows = fetch_all("""
-        SELECT
-            id,
-            name,
-            transaction_type,
-            description,
-            is_system,
-            is_active,
-            sort_order
-        FROM categories
-        WHERE is_active = TRUE
-        ORDER BY transaction_type, sort_order, name
-    """)
+    rows = fetch_all(""" SELECT id, name, transaction_type, description, is_system, is_active, sort_order FROM categories WHERE is_active = TRUE ORDER BY transaction_type, sort_order, name """)
 
     return success(json_safe(rows))
 
@@ -370,18 +359,7 @@ def create_category():
 
         description = str(data.get("description") or "").strip()
 
-        row = fetch_one("""
-            INSERT INTO categories (
-                name,
-                transaction_type,
-                description,
-                is_system,
-                is_active,
-                sort_order
-            )
-            VALUES (%s, %s, %s, FALSE, TRUE, 999)
-            RETURNING *
-        """, (name, transaction_type, description))
+        row = fetch_one(""" INSERT INTO categories ( name, transaction_type, description, is_system, is_active, sort_order ) VALUES (%s, %s, %s, FALSE, TRUE, 999) RETURNING * """, (name, transaction_type, description))
 
         return success(json_safe(row), "Kategori berhasil dibuat.", 201)
 
@@ -401,12 +379,7 @@ def create_category():
 @app.get("/api/fund-sources")
 @login_required
 def fund_sources():
-    rows = fetch_all("""
-        SELECT id, name, source_type, is_active
-        FROM fund_sources
-        WHERE is_active = TRUE
-        ORDER BY name
-    """)
+    rows = fetch_all(""" SELECT id, name, source_type, is_active FROM fund_sources WHERE is_active = TRUE ORDER BY name """)
 
     return success(json_safe(rows))
 
@@ -449,32 +422,7 @@ def transactions():
 
         params.append(limit)
 
-        rows = fetch_all(f"""
-            SELECT
-                t.id,
-                t.transaction_date,
-                t.transaction_type,
-                t.category_id,
-                c.name AS category_name,
-                t.description,
-                t.amount,
-                (
-                    SELECT pde.amount
-                    FROM provider_deposit_entries pde
-                    WHERE pde.transaction_id = t.id
-                      AND pde.entry_type = 'usage'
-                    LIMIT 1
-                ) AS provider_cost,
-                t.reference_number,
-                t.fund_advance_id,
-                t.notes,
-                t.created_at
-            FROM transactions t
-            LEFT JOIN categories c ON c.id = t.category_id
-            {where_clause}
-            ORDER BY t.transaction_date DESC, t.created_at DESC
-            LIMIT %s
-        """, tuple(params))
+        rows = fetch_all(f""" SELECT t.id, t.transaction_date, t.transaction_type, t.category_id, c.name AS category_name, t.description, t.amount, ( SELECT pde.amount FROM provider_deposit_entries pde WHERE pde.transaction_id = t.id AND pde.entry_type = 'usage' LIMIT 1 ) AS provider_cost, t.reference_number, t.fund_advance_id, t.notes, t.created_at FROM transactions t LEFT JOIN categories c ON c.id = t.category_id {where_clause} ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT %s """, tuple(params))
 
         return success(json_safe(rows))
 
@@ -512,11 +460,7 @@ def create_transaction():
             100
         )
 
-        category = fetch_one("""
-            SELECT id, name, transaction_type
-            FROM categories
-            WHERE id = %s AND is_active = TRUE
-        """, (category_id,))
+        category = fetch_one(""" SELECT id, name, transaction_type FROM categories WHERE id = %s AND is_active = TRUE """, (category_id,))
 
         if not category:
             return failure("Kategori tidak ditemukan.")
@@ -549,19 +493,7 @@ def create_transaction():
                 201
             )
 
-        row = fetch_one("""
-            INSERT INTO transactions (
-                transaction_date,
-                transaction_type,
-                category_id,
-                description,
-                amount,
-                reference_number,
-                notes
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            RETURNING *
-        """, (
+        row = fetch_one(""" INSERT INTO transactions ( transaction_date, transaction_type, category_id, description, amount, reference_number, notes ) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING * """, (
             transaction_date,
             transaction_type,
             category_id,
@@ -589,44 +521,39 @@ def create_transaction():
 @csrf_required
 def delete_transaction(transaction_id):
     try:
-        advance = fetch_one("""
-            SELECT id
-            FROM fund_advances
-            WHERE initial_transaction_id = %s
-        """, (transaction_id,))
+        advance = fetch_one(""" SELECT id FROM fund_advances WHERE initial_transaction_id = %s """, (transaction_id,))
 
         if advance:
-            return failure(
-                "Transaksi ini merupakan sumber talangan. "
-                "Tidak dapat dihapus."
+            row = delete_advance(str(advance["id"]))
+            return success(
+                json_safe(row),
+                "Talangan dan transaksi pemasukan awal berhasil dihapus."
             )
 
-        transaction = fetch_one("""
-            SELECT id, fund_advance_id
-            FROM transactions
-            WHERE id = %s
-        """, (transaction_id,))
+        transaction = fetch_one(""" SELECT id, fund_advance_id FROM transactions WHERE id = %s """, (transaction_id,))
 
         if not transaction:
             return failure("Transaksi tidak ditemukan.", 404)
 
         if transaction["fund_advance_id"]:
-            return failure(
-                "Transaksi pengembalian talangan tidak dapat "
-                "dihapus melalui menu transaksi biasa."
+            row = delete_advance_repayment(
+                str(transaction["fund_advance_id"]),
+                str(transaction["id"])
+            )
+            return success(
+                json_safe(row),
+                "Transaksi pengembalian talangan berhasil dihapus."
             )
 
-        execute("""
-            DELETE FROM transactions
-            WHERE id = %s
-        """, (transaction_id,))
+        execute(""" DELETE FROM transactions WHERE id = %s """, (transaction_id,))
 
         return success(message="Transaksi berhasil dihapus.")
 
+    except AdvanceServiceError as exc:
+        return failure(str(exc), 400)
     except Exception:
         app.logger.exception("Gagal menghapus transaksi.")
         return failure("Gagal menghapus transaksi.", 500)
-
 
 # ============================================================
 # TALANGAN DANA
@@ -635,23 +562,22 @@ def delete_transaction(transaction_id):
 @app.get("/api/advances")
 @login_required
 def advances():
-    rows = fetch_all("""
-        SELECT
-            id,
-            fund_source_id,
-            source_name,
-            advance_date,
-            amount,
-            purpose,
-            repaid_amount,
-            remaining_amount,
-            status,
-            notes
-        FROM v_fund_advance_balances
-        ORDER BY advance_date DESC
-    """)
+    rows = fetch_all(""" SELECT id, fund_source_id, source_name, advance_date, amount, purpose, repaid_amount, remaining_amount, status, notes FROM v_fund_advance_balances ORDER BY advance_date DESC """)
 
     return success(json_safe(rows))
+
+
+@app.get("/api/advances/<advance_id>")
+@login_required
+def advance_detail(advance_id):
+    try:
+        row = get_advance(advance_id)
+        return success(json_safe(row))
+    except AdvanceServiceError as exc:
+        return failure(str(exc), 404)
+    except Exception:
+        app.logger.exception("Gagal memuat detail talangan.")
+        return failure("Detail talangan gagal dimuat.", 500)
 
 
 @app.post("/api/advances")
@@ -680,11 +606,7 @@ def create_advance():
 
         with get_db() as conn:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT id, name, source_type
-                    FROM fund_sources
-                    WHERE id = %s AND is_active = TRUE
-                """, (source_id,))
+                cur.execute(""" SELECT id, name, source_type FROM fund_sources WHERE id = %s AND is_active = TRUE """, (source_id,))
 
                 source = cur.fetchone()
 
@@ -693,26 +615,12 @@ def create_advance():
 
                 category_name = "Talangan " + source["name"]
 
-                cur.execute("""
-                    SELECT id
-                    FROM categories
-                    WHERE name = %s
-                      AND transaction_type = 'income'
-                      AND is_active = TRUE
-                    LIMIT 1
-                """, (category_name,))
+                cur.execute(""" SELECT id FROM categories WHERE name = %s AND transaction_type = 'income' AND is_active = TRUE LIMIT 1 """, (category_name,))
 
                 category = cur.fetchone()
 
                 if not category:
-                    cur.execute("""
-                        SELECT id
-                        FROM categories
-                        WHERE name = 'Pemasukan Lainnya'
-                          AND transaction_type = 'income'
-                          AND is_active = TRUE
-                        LIMIT 1
-                    """)
+                    cur.execute(""" SELECT id FROM categories WHERE name = 'Pemasukan Lainnya' AND transaction_type = 'income' AND is_active = TRUE LIMIT 1 """)
                     category = cur.fetchone()
 
                 if not category:
@@ -720,18 +628,7 @@ def create_advance():
                         "Kategori pemasukan talangan tidak tersedia."
                     )
 
-                cur.execute("""
-                    INSERT INTO transactions (
-                        transaction_date,
-                        transaction_type,
-                        category_id,
-                        description,
-                        amount,
-                        notes
-                    )
-                    VALUES (%s, 'income', %s, %s, %s, %s)
-                    RETURNING id
-                """, (
+                cur.execute(""" INSERT INTO transactions ( transaction_date, transaction_type, category_id, description, amount, notes ) VALUES (%s, 'income', %s, %s, %s, %s) RETURNING id """, (
                     advance_date,
                     category["id"],
                     "Talangan dari " + source["name"] + " - " + purpose,
@@ -741,18 +638,7 @@ def create_advance():
 
                 initial_transaction = cur.fetchone()
 
-                cur.execute("""
-                    INSERT INTO fund_advances (
-                        fund_source_id,
-                        advance_date,
-                        amount,
-                        purpose,
-                        initial_transaction_id,
-                        notes
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    RETURNING *
-                """, (
+                cur.execute(""" INSERT INTO fund_advances ( fund_source_id, advance_date, amount, purpose, initial_transaction_id, notes ) VALUES (%s, %s, %s, %s, %s, %s) RETURNING * """, (
                     source_id,
                     advance_date,
                     amount,
@@ -789,29 +675,14 @@ def repay_advance(advance_id):
 
         with get_db() as conn:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT
-                        fa.id,
-                        fa.amount,
-                        fs.name AS source_name
-                    FROM fund_advances fa
-                    JOIN fund_sources fs
-                      ON fs.id = fa.fund_source_id
-                    WHERE fa.id = %s
-                    FOR UPDATE
-                """, (advance_id,))
+                cur.execute(""" SELECT fa.id, fa.amount, fs.name AS source_name FROM fund_advances fa JOIN fund_sources fs ON fs.id = fa.fund_source_id WHERE fa.id = %s FOR UPDATE """, (advance_id,))
 
                 advance = cur.fetchone()
 
                 if not advance:
                     return failure("Data talangan tidak ditemukan.", 404)
 
-                cur.execute("""
-                    SELECT COALESCE(SUM(amount), 0) AS total
-                    FROM transactions
-                    WHERE fund_advance_id = %s
-                      AND transaction_type = 'expense'
-                """, (advance_id,))
+                cur.execute(""" SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE fund_advance_id = %s AND transaction_type = 'expense' """, (advance_id,))
 
                 repayment = cur.fetchone()
                 already_paid = Decimal(str(repayment["total"]))
@@ -828,26 +699,12 @@ def repay_advance(advance_id):
                     "Pengembalian Talangan " + advance["source_name"]
                 )
 
-                cur.execute("""
-                    SELECT id
-                    FROM categories
-                    WHERE name = %s
-                      AND transaction_type = 'expense'
-                      AND is_active = TRUE
-                    LIMIT 1
-                """, (category_name,))
+                cur.execute(""" SELECT id FROM categories WHERE name = %s AND transaction_type = 'expense' AND is_active = TRUE LIMIT 1 """, (category_name,))
 
                 category = cur.fetchone()
 
                 if not category:
-                    cur.execute("""
-                        SELECT id
-                        FROM categories
-                        WHERE name = 'Pengeluaran Lainnya'
-                          AND transaction_type = 'expense'
-                          AND is_active = TRUE
-                        LIMIT 1
-                    """)
+                    cur.execute(""" SELECT id FROM categories WHERE name = 'Pengeluaran Lainnya' AND transaction_type = 'expense' AND is_active = TRUE LIMIT 1 """)
                     category = cur.fetchone()
 
                 if not category:
@@ -855,19 +712,7 @@ def repay_advance(advance_id):
                         "Kategori pengembalian talangan tidak tersedia."
                     )
 
-                cur.execute("""
-                    INSERT INTO transactions (
-                        transaction_date,
-                        transaction_type,
-                        category_id,
-                        description,
-                        amount,
-                        fund_advance_id,
-                        notes
-                    )
-                    VALUES (%s, 'expense', %s, %s, %s, %s, %s)
-                    RETURNING *
-                """, (
+                cur.execute(""" INSERT INTO transactions ( transaction_date, transaction_type, category_id, description, amount, fund_advance_id, notes ) VALUES (%s, 'expense', %s, %s, %s, %s, %s) RETURNING * """, (
                     repayment_date,
                     category["id"],
                     "Pengembalian talangan kepada "
@@ -941,11 +786,7 @@ def delete_advance_api(advance_id):
 @app.get("/api/opening-balances")
 @login_required
 def opening_balances():
-    rows = fetch_all("""
-        SELECT id, period_start, amount, notes, created_at
-        FROM opening_balances
-        ORDER BY period_start DESC
-    """)
+    rows = fetch_all(""" SELECT id, period_start, amount, notes, created_at FROM opening_balances ORDER BY period_start DESC """)
 
     return success(json_safe(rows))
 
@@ -964,15 +805,7 @@ def create_opening_balance():
         )
         notes = str(data.get("notes") or "").strip()
 
-        row = fetch_one("""
-            INSERT INTO opening_balances (
-                period_start,
-                amount,
-                notes
-            )
-            VALUES (%s, %s, %s)
-            RETURNING *
-        """, (period_start, amount, notes))
+        row = fetch_one(""" INSERT INTO opening_balances ( period_start, amount, notes ) VALUES (%s, %s, %s) RETURNING * """, (period_start, amount, notes))
 
         return success(
             json_safe(row),
@@ -1147,9 +980,7 @@ def provider_topup(provider_account_id):
         return failure("Top-up provider gagal dicatat.", 500)
 
 
-@app.delete(
-    "/api/providers/<provider_account_id>/entries/<entry_id>"
-)
+@app.delete( "/api/providers/<provider_account_id>/entries/<entry_id>" )
 @login_required
 @csrf_required
 def provider_entry_delete(provider_account_id, entry_id):
@@ -1182,13 +1013,7 @@ def dashboard():
         today = datetime.now(JAKARTA).date()
         month_start = today.replace(day=1)
 
-        opening = fetch_one("""
-            SELECT period_start, amount
-            FROM opening_balances
-            WHERE period_start <= %s
-            ORDER BY period_start DESC
-            LIMIT 1
-        """, (month_start,))
+        opening = fetch_one(""" SELECT period_start, amount FROM opening_balances WHERE period_start <= %s ORDER BY period_start DESC LIMIT 1 """, (month_start,))
 
         if opening:
             base_date = opening["period_start"]
@@ -1197,38 +1022,7 @@ def dashboard():
             base_date = date(1900, 1, 1)
             opening_amount = Decimal("0")
 
-        totals = fetch_one("""
-            SELECT
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'income'
-                    ), 0
-                ) AS total_income,
-
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'expense'
-                    ), 0
-                ) AS total_expense,
-
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'income'
-                          AND transaction_date >= %s
-                    ), 0
-                ) AS month_income,
-
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'expense'
-                          AND transaction_date >= %s
-                    ), 0
-                ) AS month_expense
-
-            FROM transactions
-            WHERE transaction_date >= %s
-              AND transaction_date <= %s
-        """, (month_start, month_start, base_date, today))
+        totals = fetch_one(""" SELECT COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'income' ), 0 ) AS total_income, COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'expense' ), 0 ) AS total_expense, COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'income' AND transaction_date >= %s ), 0 ) AS month_income, COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'expense' AND transaction_date >= %s ), 0 ) AS month_expense FROM transactions WHERE transaction_date >= %s AND transaction_date <= %s """, (month_start, month_start, base_date, today))
 
         income = Decimal(str(totals["total_income"]))
         expense = Decimal(str(totals["total_expense"]))
@@ -1290,13 +1084,7 @@ def monthly_report():
         end_date = next_month - timedelta(days=1)
 
         # Saldo awal dari saldo pembukaan terakhir sebelum periode.
-        opening = fetch_one("""
-            SELECT period_start, amount
-            FROM opening_balances
-            WHERE period_start <= %s
-            ORDER BY period_start DESC
-            LIMIT 1
-        """, (start_date,))
+        opening = fetch_one(""" SELECT period_start, amount FROM opening_balances WHERE period_start <= %s ORDER BY period_start DESC LIMIT 1 """, (start_date,))
 
         if opening:
             base_date = opening["period_start"]
@@ -1306,24 +1094,7 @@ def monthly_report():
             opening_amount = Decimal("0")
 
         # Menghitung transaksi sebelum bulan laporan.
-        previous = fetch_one("""
-            SELECT
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'income'
-                    ), 0
-                ) AS income,
-
-                COALESCE(
-                    SUM(amount) FILTER (
-                        WHERE transaction_type = 'expense'
-                    ), 0
-                ) AS expense
-
-            FROM transactions
-            WHERE transaction_date >= %s
-              AND transaction_date < %s
-        """, (base_date, start_date))
+        previous = fetch_one(""" SELECT COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'income' ), 0 ) AS income, COALESCE( SUM(amount) FILTER ( WHERE transaction_type = 'expense' ), 0 ) AS expense FROM transactions WHERE transaction_date >= %s AND transaction_date < %s """, (base_date, start_date))
 
         previous_income = Decimal(str(previous["income"]))
         previous_expense = Decimal(str(previous["expense"]))
@@ -1333,25 +1104,7 @@ def monthly_report():
         )
 
         # Rincian transaksi buku kas pada periode.
-        rows = fetch_all("""
-            SELECT
-                t.id,
-                t.transaction_date,
-                t.transaction_type,
-                t.description,
-                t.amount,
-                t.reference_number,
-                c.name AS category_name,
-                t.notes
-            FROM transactions t
-            LEFT JOIN categories c ON c.id = t.category_id
-            WHERE t.transaction_date >= %s
-              AND t.transaction_date < %s
-            ORDER BY
-                t.transaction_date ASC,
-                t.created_at ASC,
-                t.id ASC
-        """, (start_date, next_month))
+        rows = fetch_all(""" SELECT t.id, t.transaction_date, t.transaction_type, t.description, t.amount, t.reference_number, c.name AS category_name, t.notes FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.transaction_date >= %s AND t.transaction_date < %s ORDER BY t.transaction_date ASC, t.created_at ASC, t.id ASC """, (start_date, next_month))
 
         income_total = Decimal("0")
         expense_total = Decimal("0")
