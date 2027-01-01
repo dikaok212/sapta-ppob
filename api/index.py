@@ -15,6 +15,12 @@ from werkzeug.security import check_password_hash
 
 from backend.routes.frontend import frontend_bp
 
+from backend.services.advances import (
+    AdvanceServiceError,
+    delete_advance,
+    delete_advance_repayment,
+)
+
 from backend.services.provider_deposits import (
     ProviderDepositError,
     list_provider_accounts,
@@ -24,6 +30,7 @@ from backend.services.provider_deposits import (
     record_provider_entry,
     record_provider_topup,
     record_provider_sale,
+    delete_provider_topup,
 )
 
 
@@ -885,6 +892,48 @@ def repay_advance(advance_id):
         return failure("Gagal mencatat pengembalian talangan.", 500)
 
 
+@app.delete("/api/advances/<advance_id>/repayments/<repayment_id>")
+@login_required
+@csrf_required
+def delete_advance_repayment_api(advance_id, repayment_id):
+    try:
+        row = delete_advance_repayment(advance_id, repayment_id)
+        return success(
+            json_safe(row),
+            "Pengembalian talangan berhasil dihapus."
+        )
+    except AdvanceServiceError as exc:
+        return failure(str(exc), 400)
+    except Exception:
+        app.logger.exception(
+            "Gagal menghapus pengembalian talangan."
+        )
+        return failure(
+            "Pengembalian talangan gagal dihapus.",
+            500
+        )
+
+
+@app.delete("/api/advances/<advance_id>")
+@login_required
+@csrf_required
+def delete_advance_api(advance_id):
+    try:
+        row = delete_advance(advance_id)
+        return success(
+            json_safe(row),
+            "Data talangan berhasil dihapus."
+        )
+    except AdvanceServiceError as exc:
+        return failure(str(exc), 400)
+    except Exception:
+        app.logger.exception("Gagal menghapus talangan.")
+        return failure(
+            "Data talangan gagal dihapus.",
+            500
+        )
+
+
 # ============================================================
 # SALDO AWAL
 # ============================================================
@@ -1096,6 +1145,30 @@ def provider_topup(provider_account_id):
     except Exception:
         app.logger.exception("Gagal mencatat top-up provider.")
         return failure("Top-up provider gagal dicatat.", 500)
+
+
+@app.delete(
+    "/api/providers/<provider_account_id>/entries/<entry_id>"
+)
+@login_required
+@csrf_required
+def provider_entry_delete(provider_account_id, entry_id):
+    try:
+        row = delete_provider_topup(provider_account_id, entry_id)
+        return success(
+            json_safe(row),
+            "Deposit provider berhasil dihapus."
+        )
+    except ProviderDepositError as exc:
+        return failure(str(exc), 400)
+    except Exception:
+        app.logger.exception(
+            "Gagal menghapus deposit provider."
+        )
+        return failure(
+            "Deposit provider gagal dihapus.",
+            500
+        )
 
 
 # ============================================================
