@@ -404,9 +404,12 @@
       return '<div class="empty-state">Belum ada transaksi kategori ini.</div>';
     }
 
-    const total = rows.reduce((sum, item) => sum + Number(item.total || 0), 0);
+    const total = rows.reduce(
+      (sum, item) => sum + Number(item.total_amount || item.total || 0),
+      0
+    );
 
-    return ` <table class="data-table"> <thead> <tr> <th>Kategori</th> <th style="text-align:center">Jumlah transaksi</th> <th style="text-align:right">Total nominal</th> </tr> </thead> <tbody> ${rows .map( (item) => ` <tr> <td><b>${esc(item.category_name || "Tanpa kategori")}</b></td> <td style="text-align:center"> ${Number(item.transaction_count || 0)} </td> <td class="${type === "income" ? "amount-income" : "amount-expense"}" style="text-align:right" > ${money(item.total)} </td> </tr> ` ) .join("")} <tr> <td colspan="2"><b>Total ${ type === "income" ? "pemasukan" : "pengeluaran" }</b></td> <td style="text-align:right"> <b>${money(total)}</b> </td> </tr> </tbody> </table> `;
+    return ` <table class="data-table"> <thead> <tr> <th>Kategori</th> <th style="text-align:center">Jumlah transaksi</th> <th style="text-align:right">Total nominal</th> </tr> </thead> <tbody> ${rows .map( (item) => ` <tr> <td><b>${esc(item.category_name || "Tanpa kategori")}</b></td> <td style="text-align:center"> ${Number(item.transaction_count || 0)} </td> <td class="${type === "income" ? "amount-income" : "amount-expense"}" style="text-align:right" > ${money(item.total_amount ?? item.total)} </td> </tr> ` ) .join("")} <tr> <td colspan="2"><b>Total ${ type === "income" ? "pemasukan" : "pengeluaran" }</b></td> <td style="text-align:right"> <b>${money(total)}</b> </td> </tr> </tbody> </table> `;
   }
 
   function renderCategorySummary(report) {
@@ -1157,7 +1160,111 @@
 
   $("#load-report").addEventListener("click", loadReport);
 
-  $("#print-report").addEventListener("click", () => window.print());
+  function excelCell(value) {
+     return String(value ?? "")
+       .replace(/&/g, "&amp;")
+       .replace(/</g, "&lt;")
+       .replace(/>/g, "&gt;")
+       .replace(/"/g, "&quot;");
+   }
+
+   function excelTable(headers, rows) {
+     return `<table border="1">
+       <thead><tr>${headers.map((h) => `<th>${excelCell(h)}</th>`).join("")}</tr></thead>
+       <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${excelCell(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+     </table>`;
+   }
+
+   function exportReportExcel() {
+     const report = state.report;
+     if (!report) {
+       toast("Tampilkan laporan terlebih dahulu sebelum mengekspor.", "error");
+       return;
+     }
+
+     const monthName = $("#report-month")?.selectedOptions?.[0]?.textContent?.trim() || "";
+     const year = $("#report-year")?.value || new Date().getFullYear();
+     const fileName = `Laporan_SAPTA_PPOB_${monthName.replace(/\s+/g, "_")}_${year}.xls`;
+
+     const summaryRows = [
+       ["Periode", `${monthName} ${year}`],
+       ["Saldo awal", money(report.opening_balance)],
+       ["Total pemasukan", money(report.total_income)],
+       ["Total pengeluaran", money(report.total_expense)],
+       ["Saldo akhir", money(report.closing_balance)],
+     ];
+
+     const categoryRows = [
+       ["Jenis", "Kategori", "Jumlah transaksi", "Total nominal"],
+       ...(report.income_categories || []).map((item) => [
+         "Pemasukan", item.category_name || "Tanpa kategori",
+         Number(item.transaction_count || 0),
+         Number(item.total_amount ?? item.total ?? 0),
+       ]),
+       ...(report.expense_categories || []).map((item) => [
+         "Pengeluaran", item.category_name || "Tanpa kategori",
+         Number(item.transaction_count || 0),
+         Number(item.total_amount ?? item.total ?? 0),
+       ]),
+     ];
+
+     const transactionRows = [
+       ["Tanggal", "Keterangan", "Kategori", "Pemasukan", "Pengeluaran", "Saldo berjalan"],
+       ...(report.transactions || []).map((item) => [
+         dateFmt(item.transaction_date),
+         item.description || "",
+         item.category_name || "—",
+         item.transaction_type === "income" ? Number(item.amount || 0) : "",
+         item.transaction_type === "expense" ? Number(item.amount || 0) : "",
+         Number(item.running_balance || 0),
+       ]),
+     ];
+
+     const workbook = `<!DOCTYPE html>
+       <html xmlns:o="urn:schemas-microsoft-com:office:office"
+             xmlns:x="urn:schemas-microsoft-com:office:excel"
+             xmlns="http://www.w3.org/TR/REC-html40">
+       <head>
+         <meta charset="UTF-8">
+         <!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets>
+           <x:ExcelWorksheet><x:Name>Ringkasan</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet>
+           <x:ExcelWorksheet><x:Name>Rekap Kategori</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet>
+           <x:ExcelWorksheet><x:Name>Rincian Transaksi</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet>
+         </x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
+         <style>
+           body{font-family:Calibri,Arial,sans-serif}
+           table{border-collapse:collapse;margin:12px 0 24px}
+           th{background:#dce8e3;font-weight:bold}
+           th,td{border:1px solid #999;padding:6px 9px}
+           h2{color:#24483d}
+         </style>
+       </head>
+       <body>
+         <h2>SAPTA PPOB — Ringkasan Laporan Keuangan</h2>
+         ${excelTable(["Uraian", "Nilai"], summaryRows)}
+         <br clear="all" style="mso-special-character:line-break;page-break-before:always">
+         <h2>Rekap Kategori</h2>
+         ${excelTable(categoryRows[0], categoryRows.slice(1))}
+         <br clear="all" style="mso-special-character:line-break;page-break-before:always">
+         <h2>Rincian Transaksi</h2>
+         ${excelTable(transactionRows[0], transactionRows.slice(1))}
+       </body></html>`;
+
+     const blob = new Blob(["\ufeff", workbook], {
+       type: "application/vnd.ms-excel;charset=utf-8;",
+     });
+     const url = URL.createObjectURL(blob);
+     const link = document.createElement("a");
+     link.href = url;
+     link.download = fileName;
+     document.body.appendChild(link);
+     link.click();
+     link.remove();
+     URL.revokeObjectURL(url);
+     toast("Laporan Excel berhasil disiapkan.");
+   }
+
+   $("#print-report").addEventListener("click", exportReportExcel);
 
   // ============================================================
   // PWA INSTALLATION
